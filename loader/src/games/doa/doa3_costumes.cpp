@@ -106,6 +106,8 @@ constexpr uint32_t kSpriteDraw = 0x0006DF00; // a sprite record drawn: its addre
 constexpr uint32_t kDigitsSite = 0x000D1A9E; // mov eax, edi; cdq; mov ebx, 10 - where the row's number is worked out
 const uint8_t kDigitsSiteBytes[5] = {0x8B, 0xC7, 0x99, 0xBB, 0x0A};
 constexpr uint32_t kDigitsBack = 0x000D1ACF; // cmp edi, eax: the loop's own check, once the number is drawn
+constexpr uint32_t kDrawRowsSite = 0x000D1903; // the draw's own call of the row total: the rows it draws
+uint32_t g_doa3_rows_result;
 uint32_t g_doa3_sprite_draw = kSpriteDraw;
 uint32_t g_doa3_digits_back = kDigitsBack;
 
@@ -201,6 +203,35 @@ extern "C" void __cdecl doa3_draw_number(uint32_t player, uint32_t drawn)
     }
     set_u16(kOriginX, x);
     set_u32(kDigit, base);
+}
+
+// The rows the draw itself is given (its call of the row total at 0x000D1903): the page's, from the row the cursor
+// stands on. The list's own total, which the row cycle reads, is the whole of it.
+extern "C" unsigned __cdecl doa3_page_rows(uint32_t player, uint32_t select)
+{
+    const unsigned rows = rows_now(select);
+    if (rows <= kPageRows || player == 0) return rows;
+    const uint32_t selected = u8((uint32_t)((int32_t)player + (int32_t)(int8_t)u8(player)));
+    const unsigned first = selected / kPageRows * kPageRows;
+    if (first >= rows) return rows < kPageRows ? rows : kPageRows;
+    const unsigned left = rows - first;
+    return left < kPageRows ? left : kPageRows;
+}
+
+// That call, wrapped: the select in AL, the player record the draw is on in ESI.
+extern "C" __declspec(naked) void doa3_draw_rows_thunk()
+{
+    __asm {
+        pushad
+        push eax
+        push esi
+        call doa3_page_rows
+        add esp, 8
+        mov dword ptr [g_doa3_rows_result], eax
+        popad
+        mov eax, dword ptr [g_doa3_rows_result]
+        ret
+    }
 }
 
 // Where the game works the row's number out (0x000D1A9E): the number drawn as this list counts it, then the loop's own
@@ -301,6 +332,13 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
             wrapped++;
         }
         if (wrapped != 0) {
+            if (codepatch::is_call(kDrawRowsSite, sites.menu_total)) {
+                codepatch::branch(kDrawRowsSite, 0xE8, (const void *)&doa3_draw_rows_thunk);
+                logf("doa3 costumes: the draw is given the page's rows (0x%08x)", kDrawRowsSite);
+            } else {
+                logf("doa3 costumes: the draw's call of the row total at 0x%08x is not as expected: it draws every row",
+                     kDrawRowsSite);
+            }
             if (codepatch::is(kDigitsSite, kDigitsSiteBytes, sizeof kDigitsSiteBytes)) {
                 codepatch::branch(kDigitsSite, 0xE9, (const void *)&doa3_digits_thunk);
                 logf("doa3 costumes: a row's number is its place in the whole list, one or two digits (0x%08x)", kDigitsSite);

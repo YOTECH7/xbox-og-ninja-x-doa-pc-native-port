@@ -28,8 +28,9 @@
 // Anything that does not look as described - another build, a table moved - is left as it is, and the log says what was
 // found: the game then runs exactly as it did.
 //
-// Switches (--game-option): doa3_costume_split=0 keeps the game's own rows; doa3_costume_pages=0 keeps the nine (no
-// scrolling); doa3_costume_max=N caps the rows offered (default 127, the most a row count holds).
+// Switches (--game-option): doa3_costume_split=1 gives every variant a row of its own (the game's own rows by default);
+// doa3_costume_pages=0 keeps the nine (no scrolling); doa3_costume_max=N caps the rows offered (24 by default, the
+// disc's five and the save costumes' nineteen); doa3_costume_unlock=1 offers every row, a test's.
 #include "games/modules.h"
 
 #include "build_profile.h"
@@ -56,6 +57,7 @@ constexpr unsigned kPrefixes = 19;  // the characters the costume scan looks for
 constexpr unsigned kPageRows = 9;   // the COS rows the panel holds
 constexpr unsigned kVariants = 8;   // the most variants a row of the game's may have (Japan 3.1's most is 4)
 constexpr unsigned kMostRows = 127; // the game's row count is a signed byte's
+constexpr unsigned kRowsOffered = 24; // rows a character's select offers at most (5 of the disc's and 19 save costumes)
 
 constexpr unsigned kSides = 4; // the select's player records, one a column
 
@@ -437,10 +439,9 @@ extern "C" __declspec(naked) void doa3_draw_thunk()
 void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint32_t text_size)
 {
     std::wstring given;
-    if (game_option("doa3_costume_split", given) && given == L"0") {
-        logf("doa3 costumes: the select's rows are the game's own (--game-option doa3_costume_split=0)");
-        return;
-    }
+    const bool split_on = game_option("doa3_costume_split", given) && given == L"1";
+    logf("doa3 costumes: the variants stay in their rows (%s)",
+         split_on ? "one row a costume: --game-option doa3_costume_split=1" : "--game-option doa3_costume_split=1 splits them");
 
     // Every select's tables as described, before any of them is changed: a build whose tables differ is left alone.
     unsigned looked = 0, wrong = 0;
@@ -509,7 +510,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
                      kDigitsSite);
             }
             g_doa3_draw = sites.draw;
-            g_cap = kMostRows;
+            g_cap = kRowsOffered;
             std::wstring most;
             if (game_option("doa3_costume_max", most)) {
                 const int n = _wtoi(most.c_str());
@@ -534,6 +535,11 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
         if (rows == 0) continue;
         const uint32_t sizes_at = u32(sites.group_sizes + 4 * select);
         const uint32_t ids_at = u32(sites.disc_ids + 4 * select);
+        if (!split_on) { // the game's own rows, a variant group each
+            g_split[select] = (uint8_t)rows;
+            for (unsigned row = 0; row < rows; row++) g_row_tier[select][row] = (uint8_t)row;
+            continue;
+        }
         unsigned split = 0, base = 0;
         for (unsigned row = 0; row < rows; row++) {
             const unsigned variants = u8(sizes_at + row);
@@ -560,10 +566,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
             at += (unsigned)snprintf(sizes + at, sizeof sizes - at, row == 0 ? "%u" : " %u", u8(sizes_at + row));
         logf("doa3 costumes: select %u: %u rows [%s] are %u rows, a costume each", select, rows, sizes, split);
     }
-    if (changed == 0) {
-        logf("doa3 costumes: no row of the select has a variant to split: nothing changed");
-        return;
-    }
+    if (split_on && changed == 0) logf("doa3 costumes: no row of the select has a variant to split: nothing changed");
     if (dropped != 0)
         logf("doa3 costumes: %u costumes past the %u rows offered are not listed", dropped, g_cap);
 
@@ -583,7 +586,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
     }
 
     codepatch::branch(sites.menu_total, 0xE9, (const void *)&doa3_menu_total);
-    logf("doa3 costumes: %u of %u characters list a row a costume, and the select counts them as it counted its own "
-         "(0x%08x)",
-         changed, looked, sites.menu_total);
+    logf("doa3 costumes: %u characters read, %u of them list a row a costume; the select counts its rows as it counted its "
+         "own (0x%08x)",
+         looked, changed, sites.menu_total);
 }

@@ -698,8 +698,8 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
     }
 
     // Everything unlocked: the recomp's own switch, the same bytes, written before the select reads them.
-    std::wstring unlock;
-    g_doa3_keep_save = game_option("doa3_unlock_all", unlock) && unlock == L"0";
+    std::wstring unlock_all;
+    g_doa3_keep_save = game_option("doa3_unlock_all", unlock_all) && unlock_all == L"0";
     doa3_unlock_all();
     if (codepatch::is_call(kGridCall, kGrid)) {
         codepatch::branch(kGridCall, 0xE8, (const void *)&doa3_grid_thunk);

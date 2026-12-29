@@ -172,6 +172,17 @@ struct Doa3Shifted {
 };
 Doa3Shifted g_doa3_shift[kSides];
 unsigned g_doa3_shifted;
+uint8_t g_doa3_logged_page[kSides] = {0xFF, 0xFF, 0xFF, 0xFF}; // the page each player's list was last logged on
+
+// The row a player's cursor stands on in the whole list: the one this draw moved out of its page. The draw itself sees
+// the page's row, so both the number and the page's length are worked out from here.
+unsigned absolute_row(uint32_t player)
+{
+    const uint32_t at = (uint32_t)((int32_t)player + (int32_t)(int8_t)u8(player + 0x16));
+    for (unsigned i = 0; i < g_doa3_shifted; i++)
+        if (g_doa3_shift[i].at == at) return g_doa3_shift[i].row;
+    return u8(at);
+}
 
 extern "C" void __cdecl doa3_shift_rows(uint32_t context)
 {
@@ -186,6 +197,12 @@ extern "C" void __cdecl doa3_shift_rows(uint32_t context)
         g_doa3_shift[g_doa3_shifted].row = row;
         g_doa3_shifted++;
         put_u8(at, (uint8_t)(row - row / kPageRows * kPageRows));
+        const uint8_t page = (uint8_t)(row / kPageRows);
+        if (g_doa3_logged_page[side] != page) { // once a page, so the log says the pages are reached at all
+            g_doa3_logged_page[side] = page;
+            logf("doa3 costumes: player %u's cursor stands on row %u: page %u, rows %u to %u", side, row + 1, page + 1,
+                 page * kPageRows + 1, page * kPageRows + kPageRows);
+        }
     }
 }
 
@@ -245,20 +262,14 @@ extern "C" __declspec(naked) void doa3_draw_digit()
 
 // A row's number: its place in the whole list, "1" to "9" one digit and "10" on two, the game's sprite either way.
 // player: the record the draw is working on (+0x16 is its active selection's offset, its row at [+0x16]); drawn: the
-// row as the draw counts it, from 0 on the page it is showing. The row the cursor stands on is the one doa3_shift_rows
-// moved for this draw, so its place in the whole list is kept there: on the second page the number is 10, not 1.
+// row as the draw counts it, 1 for the page's first. The cursor's row is the one doa3_shift_rows moved for this draw,
+// so its place in the whole list is kept there: on the second page the number is 10, not 1.
 extern "C" void __cdecl doa3_draw_number(uint32_t player, uint32_t drawn)
 {
     const uint32_t base = u32(kDigit);
     const uint16_t x = u16(kOriginX);
-    const uint32_t at = (uint32_t)((int32_t)player + (int32_t)(int8_t)u8(player));
-    unsigned selected = u8(at);
-    for (unsigned i = 0; i < g_doa3_shifted; i++)
-        if (g_doa3_shift[i].at == at) {
-            selected = g_doa3_shift[i].row;
-            break;
-        }
-    const unsigned number = selected / kPageRows * kPageRows + drawn + 1;
+    const unsigned selected = absolute_row(player);
+    const unsigned number = selected / kPageRows * kPageRows + drawn;
     if (number < 10) {
         set_u32(kDigit, base + number);
         doa3_draw_digit();
@@ -280,7 +291,7 @@ extern "C" unsigned __cdecl doa3_page_rows(uint32_t player, uint32_t select)
 {
     const unsigned rows = rows_now(select);
     if (rows <= kPageRows || player == 0) return rows;
-    const uint32_t selected = u8((uint32_t)((int32_t)player + (int32_t)(int8_t)u8(player)));
+    const unsigned selected = absolute_row(player);
     const unsigned first = selected / kPageRows * kPageRows;
     if (first >= rows) return rows < kPageRows ? rows : kPageRows;
     const unsigned left = rows - first;

@@ -223,6 +223,8 @@ uint8_t g_doa3_asked[kSelects];
 // ten bytes a character, nine a column, and skips one whose first byte is 3 or 0xFF. Ein's is 3 (id 8), so he is left
 // out; every other character's is a portrait id. The roster holds 16 (edi at 0x000CCA14, cmp eax, 0x10 in each of the
 // nine columns), so Ein's place is made by widening both by one: the skip is taken out and 16 becomes 17.
+constexpr uint32_t kGrid = 0x000CE8E0;             // the character grid's draw: the roster, count / 2 rows of two
+constexpr uint32_t kGridCall = 0x000CE5D0;         // its only call
 constexpr uint32_t kRosterSkipSite = 0x000CCB19;   // the ninth column's cmp cl, 3; je: Ein's own
 const uint8_t kRosterSkipBytes[5] = {0x80, 0xF9, 0x03, 0x74, 0x16};
 constexpr uint32_t kRosterCountSite = 0x000CCA14;  // mov edi, 16: the characters the roster holds
@@ -232,8 +234,10 @@ constexpr uint32_t kRosterColumnsTo = 0x000CCB60;
 constexpr unsigned kRosterCharacters = 16;          // the places the grid lays out
 
 // Ein's own place in the roster (0x009B76B0): the eighth, where the game would put him, taken from the last place so the
-// count the grid lays itself out by does not change. Written again whenever the select asks, for a roster built before
-// the patch above was in place.
+// count the grid lays itself out by does not change. Written before the grid is drawn, and again whenever the select
+// asks, for a roster built before the patch above was in place.
+uint32_t g_doa3_grid = kGrid;
+
 void doa3_put_ein()
 {
     const uint32_t roster = 0x009B76B0, count_at = 0x0029CB14;
@@ -241,9 +245,23 @@ void doa3_put_ein()
     if (count < 2 || count > 24) return;
     for (unsigned i = 0; i < count; i++)
         if (u8(roster + i) == 8) return; // he is there already
+    const unsigned last = u8(roster + count - 1), prefix = u8(0x002FF868 + last);
+    const char *name = (const char *)(uintptr_t)u32(kPrefixesTable + 4 * prefix);
+    logf("doa3 costumes: the roster's last place is character %u (its files %s): Ein takes it", last,
+         name != nullptr && name[0] != '\0' ? name : "unknown");
     for (unsigned i = count - 1; i > 8; i--) put_u8(roster + i, u8(roster + i - 1));
     put_u8(roster + 8, 8);
     logf("doa3 costumes: Ein is put in the roster's eighth place; it still holds %u characters", count);
+}
+
+extern "C" __declspec(naked) void doa3_grid_thunk()
+{
+    __asm {
+        pushad
+        call doa3_put_ein
+        popad
+        jmp dword ptr [g_doa3_grid]
+    }
 }
 
 // The tables the select reads, once, so a character's place in the roster can be found: 25 bytes each, a select's own.
@@ -695,6 +713,15 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
              kRosterSkipSite, ((const uint8_t *)(uintptr_t)kRosterSkipSite)[0], ((const uint8_t *)(uintptr_t)kRosterSkipSite)[1],
              ((const uint8_t *)(uintptr_t)kRosterSkipSite)[2], ((const uint8_t *)(uintptr_t)kRosterSkipSite)[3],
              ((const uint8_t *)(uintptr_t)kRosterSkipSite)[4]);
+    }
+
+    if (codepatch::is_call(kGridCall, kGrid)) {
+        codepatch::branch(kGridCall, 0xE8, (const void *)&doa3_grid_thunk);
+        logf("doa3 costumes: Ein is put in the roster before the grid is drawn (0x%08x, 0x%08x)", kGridCall, kGrid);
+    } else {
+        logf("doa3 costumes: the grid's draw is not where it is expected (0x%08x): Ein is put in the roster when the "
+             "select asks for its rows instead",
+             kGridCall);
     }
 
     codepatch::branch(sites.menu_total, 0xE9, (const void *)&doa3_menu_total);

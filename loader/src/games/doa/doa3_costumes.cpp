@@ -73,7 +73,18 @@ uint32_t u32(uint32_t at)
     return v;
 }
 
+uint16_t u16(uint32_t at)
+{
+    uint16_t v;
+    memcpy(&v, (const void *)(uintptr_t)at, sizeof v);
+    return v;
+}
+
 void put_u8(uint32_t at, uint8_t v) { codepatch::put(at, &v, sizeof v); }
+
+void set_u16(uint32_t at, uint16_t v) { codepatch::put(at, &v, sizeof v); }
+
+void set_u32(uint32_t at, uint32_t v) { codepatch::put(at, &v, sizeof v); }
 
 void put_u32(uint32_t at, uint32_t v) { codepatch::put(at, &v, sizeof v); }
 

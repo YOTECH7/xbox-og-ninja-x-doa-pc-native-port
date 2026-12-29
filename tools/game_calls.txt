@@ -30,3 +30,4 @@ games/ng04/ng04_exitmenu.cpp | call dword ptr [g_ng04x_menu_draw] | the exit men
 games/ninja_gaiden/xtex.cpp | call dword ptr [lookup] | a sprite's record, for the exit menu: game thread, IRQL 0, no lock of the port's
 games/black/fov.cpp | call dword ptr [g_fov_viewmodel_list] | a hook goes on in the game: game thread, IRQL 0, no lock of the port's
 games/black/fe/calls.cpp | call dword ptr [g_fe_menu_input] | a hook goes on in the game: game thread, IRQL 0, no lock of the port's
+games/doa/doa3_costumes.cpp | call dword ptr [g_doa3_draw] | the select's own draw, wrapped for the pages, from the game's frame: game thread, IRQL 0, no lock of the port's

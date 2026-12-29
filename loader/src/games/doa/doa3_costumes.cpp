@@ -74,6 +74,8 @@ bool g_show_all = true;                  // every row, whatever the save has ear
 
 uint8_t u8(uint32_t at) { return *(const uint8_t *)(uintptr_t)at; }
 
+bool is_hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
+
 uint32_t u32(uint32_t at)
 {
     uint32_t v;
@@ -262,6 +264,14 @@ uint8_t g_doa3_asked[kSelects];
 
 extern "C" unsigned __cdecl doa3_menu_rows(unsigned select)
 {
+    // Every row of the disc offered: the save's own count of what it has earned is written to what the disc has, so the
+    // game's own row-to-costume arithmetic agrees with the rows this gives it. Left as it is, a list longer than the
+    // earned rows ends in rows the game reads past the save costumes it knows: the same costume twice.
+    if (g_show_all && g_sites != nullptr && select < kSelects) {
+        const unsigned prefix = u8(g_sites->select_to_prefix + select);
+        if (prefix < kPrefixes && u8(g_sites->unlocked + prefix) < g_tiers[select])
+            put_u8(g_sites->unlocked + prefix, g_tiers[select]);
+    }
     const unsigned rows = rows_now(select);
     if (g_sites != nullptr && select < kSelects && g_doa3_asked[select] == 0) {
         g_doa3_asked[select] = 1;
@@ -425,12 +435,15 @@ void doa3_scan_saves(uint32_t title)
                 if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
             const size_t len = strlen(narrow), base = strlen(name);
             if (len != base + 6 || strncmp(narrow, name, base) != 0 || strcmp(narrow + len - 4, ".xpr") != 0) continue;
+            const char *number = narrow + base; // the two digits of the costume's number, and nothing else
+            if (!is_hex(number[0]) || !is_hex(number[1])) continue;
             std::string stem(narrow, len - 4);
             if (GetFileAttributesW((folder + L"\\" + widen(stem + ".cat")).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
             found.push_back(stem);
         } while (FindNextFileW(h, &find));
         FindClose(h);
         std::sort(found.begin(), found.end());
+        found.erase(std::unique(found.begin(), found.end()), found.end()); // one row a costume: the same file twice is one
         for (const std::string &stem : found) {
             if (g_doa3_save_count[prefix] == kMostSave) break;
             Doa3SaveCostume &c = g_doa3_save[prefix][g_doa3_save_count[prefix]++];
@@ -438,7 +451,11 @@ void doa3_scan_saves(uint32_t title)
             strncpy(c.xpr, (stem + ".xpr").c_str(), sizeof c.xpr - 1);
             total++;
         }
-        if (g_doa3_save_count[prefix] != 0) characters++;
+        if (g_doa3_save_count[prefix] != 0) {
+            characters++;
+            logf("doa3 costumes: %s has %u save costumes, %s to %s", name, g_doa3_save_count[prefix],
+                 g_doa3_save[prefix][0].xpr, g_doa3_save[prefix][g_doa3_save_count[prefix] - 1].xpr);
+        }
     }
     for (unsigned prefix = 0; prefix < kPrefixes; prefix++) put_u8(kSaveCounts + prefix, g_doa3_save_count[prefix]);
     logf("doa3 costumes: the save folder has %u costumes for %u characters (the game's own scan keeps seven)", total,

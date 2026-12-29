@@ -7,8 +7,9 @@
 //
 // The panel holds nine rows, so more than nine scrolls: the game's own draw is wrapped at its calls, and each player's
 // row is moved into the page that holds it before the draw runs and put back after it. Up and Down then walk the whole
-// list as they always did, and the page follows the cursor. The row labels count 1 to 9 on each page, because the game
-// draws one digit for a row; two-digit labels need its draw replaced, which this does not do.
+// list as they always did, and the page follows the cursor. The row's number is the row's place in the whole list, one
+// digit or two: the game's code that works the digit out (0x000D1A99) is replaced, and the number is drawn with the
+// game's own sprite at the row's own origin.
 //
 // The tables (kDoa3CostumesJp, games/patch_sites.h; addresses of the Japan 3.1 disc, from the DOA3 port's notes on its
 // select screen, project/docs of NoRain211/Shizzo3 - no code of theirs is used here):
@@ -147,9 +148,12 @@ uint32_t g_doa3_model_id;
 constexpr uint32_t kDigit = 0x0029BC0C;     // the sprite record slot the digits are drawn from (its first dword + digit)
 constexpr uint32_t kOriginX = 0x005B12E8;   // the draw's x (u16), the row's own before the number is drawn
 constexpr uint32_t kSpriteDraw = 0x0006DF00; // a sprite record drawn: its address in EAX, 0 pushed
-constexpr uint32_t kDigitsSite = 0x000D1A9E; // mov eax, edi; cdq; mov ebx, 10 - where the row's number is worked out
+constexpr uint32_t kDigitsSite = 0x000D1A99; // mov eax, edi; cdq; mov ebx, 10 - where the row's number is worked out
 const uint8_t kDigitsSiteBytes[5] = {0x8B, 0xC7, 0x99, 0xBB, 0x0A};
-constexpr uint32_t kDigitsBack = 0x000D1ACF; // cmp edi, eax: the loop's own check, once the number is drawn
+// The game's own code from there, which the thunk does itself: idiv ebx (the digit in edx), the sprite record's base
+// saved in esi, its index set to base + digit and drawn, the loop's row count and side read back, cmp edi, eax. The
+// thunk draws the number with the sprite itself, so it takes up where the game's own draw has finished: esi restored.
+constexpr uint32_t kDigitsBack = 0x000D1AD2; // mov esi, [esp+0x10]: the loop's own next step, its check's flags kept
 constexpr uint32_t kDrawRowsSite = 0x000D1903; // the draw's own call of the row total: the rows it draws
 uint32_t g_doa3_rows_result;
 uint32_t g_doa3_sprite_draw = kSpriteDraw;
@@ -191,7 +195,21 @@ extern "C" void __cdecl doa3_unshift_rows()
     g_doa3_shifted = 0;
 }
 
-extern "C" unsigned __cdecl doa3_menu_rows(unsigned select) { return rows_now(select); }
+// The rows a select asks for, logged the first time it asks: what the select counts, and where the number came from.
+uint8_t g_doa3_asked[kSelects];
+
+extern "C" unsigned __cdecl doa3_menu_rows(unsigned select)
+{
+    const unsigned rows = rows_now(select);
+    if (g_sites != nullptr && select < kSelects && g_doa3_asked[select] == 0) {
+        g_doa3_asked[select] = 1;
+        const unsigned prefix = u8(g_sites->select_to_prefix + select);
+        const bool known = prefix < kPrefixes;
+        logf("doa3 costumes: select %u asks for %u rows (its disc rows %u earned, its save costumes %u)", select, rows,
+             known ? (unsigned)u8(g_sites->unlocked + prefix) : 0, known ? (unsigned)u8(g_sites->save_counts + prefix) : 0);
+    }
+    return rows;
+}
 
 // The select's row total (0x000CD7C0): select in AL, the rows in AL, the rest of EAX as it was (the port's own
 // replacement of it keeps those bytes; a caller that reads them sees no change).
@@ -227,12 +245,19 @@ extern "C" __declspec(naked) void doa3_draw_digit()
 
 // A row's number: its place in the whole list, "1" to "9" one digit and "10" on two, the game's sprite either way.
 // player: the record the draw is working on (+0x16 is its active selection's offset, its row at [+0x16]); drawn: the
-// row as the draw counts it, from 0 on the page it is showing.
+// row as the draw counts it, from 0 on the page it is showing. The row the cursor stands on is the one doa3_shift_rows
+// moved for this draw, so its place in the whole list is kept there: on the second page the number is 10, not 1.
 extern "C" void __cdecl doa3_draw_number(uint32_t player, uint32_t drawn)
 {
     const uint32_t base = u32(kDigit);
     const uint16_t x = u16(kOriginX);
-    const uint32_t selected = u8((uint32_t)((int32_t)player + (int32_t)(int8_t)u8(player)));
+    const uint32_t at = (uint32_t)((int32_t)player + (int32_t)(int8_t)u8(player));
+    unsigned selected = u8(at);
+    for (unsigned i = 0; i < g_doa3_shifted; i++)
+        if (g_doa3_shift[i].at == at) {
+            selected = g_doa3_shift[i].row;
+            break;
+        }
     const unsigned number = selected / kPageRows * kPageRows + drawn + 1;
     if (number < 10) {
         set_u32(kDigit, base + number);
@@ -278,8 +303,9 @@ extern "C" __declspec(naked) void doa3_draw_rows_thunk()
     }
 }
 
-// Where the game works the row's number out (0x000D1A9E): the number drawn as this list counts it, then the loop's own
-// check. The frame is the game's: one argument is pushed at this point, so the slots are 4 below the frame's own.
+// Where the game works the row's number out (0x000D1A99): the number drawn as this list counts it, then the loop's own
+// step. The game's frame is untouched: at the site two dwords are on the stack, the sprite's own argument below them,
+// which its code leaves there for the add esp, 8 after the draw.
 extern "C" __declspec(naked) void doa3_digits_thunk()
 {
     __asm {
@@ -289,11 +315,11 @@ extern "C" __declspec(naked) void doa3_digits_thunk()
         call doa3_draw_number
         add esp, 8
         popad
-        push 0
+        sub esp, 4
         mov eax, dword ptr [esp + 0x24]
         mov ebp, dword ptr [esp + 0x1c]
         add esp, 8
-        mov esi, dword ptr [0x0029BC0C]
+        cmp edi, eax
         jmp dword ptr [g_doa3_digits_back]
     }
 }
@@ -506,8 +532,10 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
                 codepatch::branch(kDigitsSite, 0xE9, (const void *)&doa3_digits_thunk);
                 logf("doa3 costumes: a row's number is its place in the whole list, one or two digits (0x%08x)", kDigitsSite);
             } else {
-                logf("doa3 costumes: the number's code at 0x%08x is not as expected: the rows count 1 to 9 on a page",
-                     kDigitsSite);
+                const uint8_t *found = (const uint8_t *)(uintptr_t)kDigitsSite;
+                logf("doa3 costumes: the number's code at 0x%08x is not as expected (found %02x %02x %02x %02x %02x): the "
+                     "rows count 1 to 9 on a page",
+                     kDigitsSite, found[0], found[1], found[2], found[3], found[4]);
             }
             g_doa3_draw = sites.draw;
             g_cap = kRowsOffered;
@@ -586,7 +614,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
     }
 
     codepatch::branch(sites.menu_total, 0xE9, (const void *)&doa3_menu_total);
-    logf("doa3 costumes: %u characters read, %u of them list a row a costume; the select counts its rows as it counted its "
-         "own (0x%08x)",
-         looked, changed, sites.menu_total);
+    logf("doa3 costumes: %u characters read; %s", looked,
+         split_on ? "each variant a row of its own (--game-option doa3_costume_split=1)"
+                  : "the disc's rows are kept as they are, a variant group a row");
 }

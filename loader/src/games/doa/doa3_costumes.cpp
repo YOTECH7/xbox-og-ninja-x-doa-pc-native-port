@@ -31,7 +31,7 @@
 //
 // Switches (--game-option): doa3_costume_split=1 gives every variant a row of its own (the game's own rows by default);
 // doa3_costume_pages=0 keeps the nine (no scrolling); doa3_costume_max=N caps the rows offered (24 by default, the
-// disc's five and the save costumes' nineteen); doa3_costume_unlock=1 offers every row, a test's.
+// disc's five and the save costumes' nineteen); doa3_costume_unlock=0 offers only the rows the save has earned.
 #include "games/modules.h"
 
 #include "build_profile.h"
@@ -70,7 +70,7 @@ uint8_t g_row_tier[kSelects][kMostRows]; // the game's own row each of them came
 uint8_t g_tiers[kSelects];               // the rows the game's own table has
 uint8_t g_split[kSelects];               // the rows the select has now
 unsigned g_cap = kPageRows;              // rows the select offers at most: the panel's nine, or more with the pages
-bool g_show_all;                         // every row, whatever the save has earned (--game-option doa3_costume_unlock=1)
+bool g_show_all = true;                  // every row, whatever the save has earned (--game-option doa3_costume_unlock=0)
 
 uint8_t u8(uint32_t at) { return *(const uint8_t *)(uintptr_t)at; }
 
@@ -497,17 +497,38 @@ extern "C" uint32_t __cdecl doa3_name_entry(unsigned costume, unsigned index)
 // A save costume's id, for the model loader: the costume is lent name slots of the player's, the game's slot table is
 // pointed at them, and the id the game's own load is given is that table's entry for the player. A disc costume, or one
 // our scan did not find, is left as it is.
+unsigned g_doa3_model_logs; // the loads logged so far (forty at most)
+
 extern "C" unsigned __cdecl doa3_save_id(unsigned id, unsigned select, unsigned player)
 {
-    if (id < 0x40 || select >= kSelects) return id;
+    const bool log = g_doa3_model_logs < 40;
+    if (id < 0x40 || select >= kSelects) {
+        if (log) {
+            g_doa3_model_logs++;
+            logf("doa3 costumes: select %u loads disc costume 0x%02x (player %u)", select, id, player);
+        }
+        return id;
+    }
     const unsigned prefix = u8(0x002FF868 + select);
     const unsigned slot = id - 0x40;
-    if (prefix >= kPrefixes || slot >= g_doa3_save_count[prefix]) return id;
+    if (prefix >= kPrefixes || slot >= g_doa3_save_count[prefix]) {
+        if (log) {
+            g_doa3_model_logs++;
+            logf("doa3 costumes: select %u loads save costume %u, which the scan did not find: left as it is", select,
+                 slot + 1);
+        }
+        return id;
+    }
     const unsigned p = player & 3;
     const unsigned cat_slot = kLoanBase + p * 2, xpr_slot = cat_slot + 1;
     doa3_loan_name(cat_slot, g_doa3_save[prefix][slot].cat);
     doa3_loan_name(xpr_slot, g_doa3_save[prefix][slot].xpr);
     set_u32(kSlotTable + 4 * (prefix * 7 + p), (0x8000u | xpr_slot) << 16 | (0x8000u | cat_slot));
+    if (log) {
+        g_doa3_model_logs++;
+        logf("doa3 costumes: select %u loads save costume %u: %s and %s (player %u)", select, slot + 1,
+             g_doa3_save[prefix][slot].cat, g_doa3_save[prefix][slot].xpr, p);
+    }
     return 0x40 + p;
 }
 
@@ -594,10 +615,11 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
     }
 
     std::wstring unlock;
-    if (game_option("doa3_costume_unlock", unlock) && unlock == L"1") {
-        g_show_all = true;
-        logf("doa3 costumes: every row is offered, whatever the save has earned (--game-option doa3_costume_unlock=1)");
-    }
+    const bool save_only = game_option("doa3_costume_unlock", unlock) && unlock == L"0";
+    g_show_all = !save_only;
+    logf("doa3 costumes: every row is offered, whatever the save has earned (%s)",
+         save_only ? "the save's own rows: --game-option doa3_costume_unlock=0" : "--game-option doa3_costume_unlock=0 "
+                                                                                    "keeps the save's own rows");
 
     // The pages: the game's own draw is wrapped at each of its calls, so the rows shown are those of the page the
     // cursor is on. Without a call found, the select keeps its nine rows.

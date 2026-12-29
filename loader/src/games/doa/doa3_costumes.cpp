@@ -30,6 +30,7 @@
 #include "image.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -111,7 +112,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites)
     }
 
     // Every select's tables as described, before any of them is changed: a build whose tables differ is left alone.
-    unsigned looked = 0, wrong = 0;
+    unsigned looked = 0, wrong = 0, ambiguous = 0;
     for (unsigned select = 0; select < kSelects; select++) {
         const unsigned rows = u8(sites.disc_rows + select);
         if (rows == 0) continue; // no disc costumes of its own (a slot the game does not fill)
@@ -120,11 +121,12 @@ void install_doa3_costumes(const Doa3CostumeSites &sites)
         const uint32_t ids_at = u32(sites.disc_ids + 4 * select);
         const uint32_t count = u32(sites.id_counts + 4 * select);
         bool shape = rows <= kRows && in_xbe_image(sizes_at) && in_xbe_image(ids_at);
-        unsigned sum = 0;
+        unsigned sum = 0, three = 0;
         for (unsigned row = 0; shape && row < rows; row++) {
             const unsigned variants = u8(sizes_at + row);
             if (variants < 1 || variants > kVariants) shape = false;
             sum += variants;
+            three += (variants == kVariants) ? 1u : 0u;
         }
         if (!shape || count != sum) {
             if (wrong++ == 0)
@@ -133,10 +135,18 @@ void install_doa3_costumes(const Doa3CostumeSites &sites)
                      select, rows, sizes_at, ids_at, count, sum);
             continue;
         }
+        // Three variants a row and no other: the ids' count is the same whether a row's ids are kept together or three
+        // a row, so where they sit cannot be told, and this select is left as it is rather than guessed at.
+        if (three == rows) ambiguous++;
     }
     if (wrong != 0 || looked == 0) {
         logf("doa3 costumes: the tables are not this build's (%u of %u selects read as described): the select is left as it is",
              looked - wrong, looked);
+        return;
+    }
+    if (ambiguous == looked) {
+        logf("doa3 costumes: every row of every select has three variants: where a row's ids sit cannot be told from the "
+             "tables, so nothing is changed");
         return;
     }
 
@@ -171,7 +181,10 @@ void install_doa3_costumes(const Doa3CostumeSites &sites)
         put_u32(sites.disc_ids + 4 * select, (uint32_t)(uintptr_t)g_ids[select]);
         put_u32(sites.id_counts + 4 * select, split);
         changed++;
-        logf("doa3 costumes: select %u, its %u rows are %u now, a costume each", select, rows, split);
+        char sizes[4 * kRows + 1] = "";
+        for (unsigned row = 0, at = 0; row < rows && at + 4 < sizeof sizes; row++)
+            at += (unsigned)snprintf(sizes + at, sizeof sizes - at, row == 0 ? "%u" : " %u", u8(sizes_at + row));
+        logf("doa3 costumes: select %u: %u rows [%s] are %u rows, a costume each", select, rows, sizes, split);
     }
     if (changed == 0) {
         logf("doa3 costumes: no row of the select has a variant to split: nothing changed");

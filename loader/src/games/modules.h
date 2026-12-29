@@ -33,4 +33,4 @@ void install_tenchu(const GameInstall &g);
 // soundtracks
 void install_dead_or_alive(const GameInstall &g);
 // Dead or Alive 3's costume select, a row a disc costume (games/doa/doa3_costumes.cpp; called by its install)
-void install_doa3_costumes(const Doa3CostumeSites &sites);
+void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint32_t text_size);

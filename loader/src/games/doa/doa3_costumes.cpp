@@ -1,9 +1,14 @@
-// Dead or Alive 3's costume select: every disc costume in a COS row of its own (Japan 3.1).
+// Dead or Alive 3's costume select: a COS row a disc costume, and more rows than the panel holds (Japan 3.1).
 //
 // The select keeps a character's disc costumes in rows of 1 to 3 variants: a row is drawn once, and the variant is the
-// button that confirms (A, X, Y; colour swaps). This splits them, so each variant is a row of its own, as many as the
-// panel holds (nine). It is a data patch made before the game's code runs: the tables rewritten are the game's own,
-// and its row, pick and lookup code needs no change, as the rows it is given are all of one variant.
+// button that confirms (A, X, Y; colour swaps). This splits them, so each variant is a row of its own. It is a data
+// patch made before the game's code runs: the tables rewritten are the game's own, and its row, pick and lookup code
+// needs no change, as the rows it is given are all of one variant.
+//
+// The panel holds nine rows, so more than nine scrolls: the game's own draw is wrapped at its calls, and each player's
+// row is moved into the page that holds it before the draw runs and put back after it. Up and Down then walk the whole
+// list as they always did, and the page follows the cursor. The row labels count 1 to 9 on each page, because the game
+// draws one digit for a row; two-digit labels need its draw replaced, which this does not do.
 //
 // The tables (kDoa3CostumesJp, games/patch_sites.h; addresses of the Japan 3.1 disc, from the DOA3 port's notes on its
 // select screen, project/docs of NoRain211/Shizzo3 - no code of theirs is used here):
@@ -15,11 +20,15 @@
 //   0x002FF868  u8 per select index: its character prefix's index
 //   0x005B3174  u8 per character prefix (19): its save costumes, as the scan counts them
 //   0x000CD7C0  the select's row total: min(earned, rows) + min(save costumes, 9 - rows), rows in AL, select in AL
+//   0x000D18A0  the costume list's draw: the select's context in EDX, two stack arguments its caller removes
 //
 // Each select that has a row of more than one variant gets a table of its own (one variant a row, the ids in the same
 // order), its new row count, and the row total counted from the rows earned and the save costumes as the game's is.
 // Anything that does not look as described - another build, a table moved - is left as it is, and the log says what was
-// found: the game then runs exactly as it did. --game-option doa3_costume_split=0 keeps the game's rows too.
+// found: the game then runs exactly as it did.
+//
+// Switches (--game-option): doa3_costume_split=0 keeps the game's own rows; doa3_costume_pages=0 keeps the nine (no
+// scrolling); doa3_costume_max=N caps the rows offered (default 127, the most a row count holds).
 #include "games/modules.h"
 
 #include "build_profile.h"
@@ -31,6 +40,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -38,16 +48,19 @@ namespace {
 
 constexpr unsigned kSelects = 25;   // the character grid's slots (the select index)
 constexpr unsigned kPrefixes = 19;  // the characters the costume scan looks for
-constexpr unsigned kRows = 9;       // the COS rows the panel holds
+constexpr unsigned kPageRows = 9;   // the COS rows the panel holds
 constexpr unsigned kVariants = 3;   // the most variants a row of the game's has
+constexpr unsigned kSides = 4;      // the select's player records, one a column
+constexpr unsigned kMostRows = 127; // the game's row count is a signed byte's
 
 const Doa3CostumeSites *g_sites;
 
-uint8_t g_sizes[kSelects][kRows];    // a select's rows as they are now: one variant each
-uint8_t g_ids[kSelects][kRows];      // ... their costume ids
-uint8_t g_row_tier[kSelects][kRows]; // the game's own row each of them came from
-uint8_t g_tiers[kSelects];           // the rows the game's own table has
-uint8_t g_split[kSelects];           // the rows the select has now
+uint8_t g_sizes[kSelects][kMostRows];    // a select's rows as they are now: one variant each
+uint8_t g_ids[kSelects][kMostRows];      // ... their costume ids
+uint8_t g_row_tier[kSelects][kMostRows]; // the game's own row each of them came from
+uint8_t g_tiers[kSelects];               // the rows the game's own table has
+uint8_t g_split[kSelects];               // the rows the select has now
+unsigned g_cap = kPageRows;              // rows the select offers at most: the panel's nine, or more with the pages
 
 uint8_t u8(uint32_t at) { return *(const uint8_t *)(uintptr_t)at; }
 
@@ -75,8 +88,42 @@ unsigned rows_now(unsigned select)
     for (unsigned row = 0; row < g_split[select]; row++)
         if (g_row_tier[select][row] < earned) split++;
     const unsigned save = u8(g_sites->save_counts + prefix);
-    const unsigned room = split < kRows ? kRows - split : 0;
+    const unsigned room = split < g_cap ? g_cap - split : 0;
     return split + (save < room ? save : room);
+}
+
+// ---- The pages -----------------------------------------------------------------------------------------------------
+// A player's record keeps its active selection in +0x16 and each selection's row in [+0x16], a signed byte: the draw
+// reads the row the cursor stands on the same way.
+
+uint32_t g_draw;      // the game's own costume list draw
+uint32_t g_result;    // what it returned, kept over the rows put back
+unsigned g_shifted;
+struct Shifted {
+    uint32_t at;
+    uint8_t row;
+} g_shift[kSides];
+
+void shift_rows(uint32_t context)
+{
+    g_shifted = 0;
+    for (unsigned side = 0; side < kSides; side++) {
+        const uint32_t player = context + 0x10 + side * 0x38;
+        if (u8(player + 0x13) == 0 || u32(player + 0x34) != 1) continue; // a record this screen does not draw
+        const uint32_t at = (uint32_t)((int32_t)player + (int32_t)(int8_t)u8(player + 0x16));
+        const uint8_t row = u8(at);
+        if (row < kPageRows) continue; // the first page: as it is
+        g_shift[g_shifted].at = at;
+        g_shift[g_shifted].row = row;
+        g_shifted++;
+        put_u8(at, (uint8_t)(row - row / kPageRows * kPageRows));
+    }
+}
+
+void unshift_rows()
+{
+    for (unsigned i = 0; i < g_shifted; i++) put_u8(g_shift[i].at, g_shift[i].row);
+    g_shifted = 0;
 }
 
 } // namespace
@@ -85,7 +132,6 @@ extern "C" unsigned __cdecl doa3_menu_rows(unsigned select) { return rows_now(se
 
 // The select's row total (0x000CD7C0): select in AL, the rows in AL, the rest of EAX as it was (the port's own
 // replacement of it keeps those bytes; a caller that reads them sees no change).
-
 extern "C" __declspec(naked) void doa3_menu_total()
 {
     __asm {
@@ -103,7 +149,31 @@ extern "C" __declspec(naked) void doa3_menu_total()
     }
 }
 
-void install_doa3_costumes(const Doa3CostumeSites &sites)
+// The costume list's draw, wrapped: the rows of the page the cursor is on, then put back as they were.
+extern "C" __declspec(naked) void doa3_draw_thunk()
+{
+    __asm {
+        mov eax, dword ptr [esp + 4]
+        mov ecx, dword ptr [esp + 8]
+        pushad
+        push edx
+        call shift_rows
+        add esp, 4
+        popad
+        push ecx
+        push eax
+        call dword ptr [g_draw]
+        add esp, 8
+        mov dword ptr [g_result], eax
+        pushad
+        call unshift_rows
+        popad
+        mov eax, dword ptr [g_result]
+        ret
+    }
+}
+
+void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint32_t text_size)
 {
     std::wstring given;
     if (game_option("doa3_costume_split", given) && given == L"0") {
@@ -120,7 +190,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites)
         const uint32_t sizes_at = u32(sites.group_sizes + 4 * select);
         const uint32_t ids_at = u32(sites.disc_ids + 4 * select);
         const uint32_t count = u32(sites.id_counts + 4 * select);
-        bool shape = rows <= kRows && in_xbe_image(sizes_at) && in_xbe_image(ids_at);
+        bool shape = rows <= kMostRows && in_xbe_image(sizes_at) && in_xbe_image(ids_at);
         unsigned sum = 0, three = 0;
         for (unsigned row = 0; shape && row < rows; row++) {
             const unsigned variants = u8(sizes_at + row);
@@ -150,7 +220,37 @@ void install_doa3_costumes(const Doa3CostumeSites &sites)
         return;
     }
 
-    // Each row of more than one variant becomes a row a variant, up to the nine the panel holds.
+    // The pages: the game's own draw is wrapped at each of its calls, so the rows shown are those of the page the
+    // cursor is on. Without a call found, the select keeps its nine rows.
+    unsigned wrapped = 0;
+    std::wstring pages;
+    const bool want_pages = !game_option("doa3_costume_pages", pages) || pages != L"0";
+    if (want_pages && text_va != 0 && text_size != 0) {
+        for (uint32_t at = text_va; at + 5 <= text_va + text_size; at++) {
+            if (*(const uint8_t *)(uintptr_t)at != 0xE8) continue;
+            if (!codepatch::is_call(at, sites.draw)) continue;
+            codepatch::branch(at, 0xE8, (const void *)&doa3_draw_thunk);
+            wrapped++;
+        }
+        if (wrapped != 0) {
+            g_draw = sites.draw;
+            g_cap = kMostRows;
+            std::wstring most;
+            if (game_option("doa3_costume_max", most)) {
+                const int n = _wtoi(most.c_str());
+                if (n >= (int)kPageRows && n < (int)kMostRows) g_cap = (unsigned)n;
+            }
+            logf("doa3 costumes: the select scrolls past its nine rows: %u call(s) of its draw (0x%08x) wrapped, %u rows at "
+                 "most",
+                 wrapped, sites.draw, g_cap);
+        } else {
+            logf("doa3 costumes: no call of the select's draw (0x%08x) was found: the select keeps its nine rows", sites.draw);
+        }
+    } else if (!want_pages) {
+        logf("doa3 costumes: the select keeps its nine rows (--game-option doa3_costume_pages=0)");
+    }
+
+    // Each row of more than one variant becomes a row a variant.
     unsigned changed = 0, dropped = 0;
     for (unsigned select = 0; select < kSelects; select++) {
         const unsigned rows = u8(sites.disc_rows + select);
@@ -163,7 +263,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites)
         for (unsigned row = 0; row < rows; row++) {
             const unsigned variants = u8(sizes_at + row);
             for (unsigned variant = 0; variant < variants; variant++) {
-                if (split == kRows) {
+                if (split == g_cap) {
                     dropped++;
                     continue;
                 }
@@ -181,7 +281,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites)
         put_u32(sites.disc_ids + 4 * select, (uint32_t)(uintptr_t)g_ids[select]);
         put_u32(sites.id_counts + 4 * select, split);
         changed++;
-        char sizes[4 * kRows + 1] = "";
+        char sizes[4 * kMostRows + 1] = "";
         for (unsigned row = 0, at = 0; row < rows && at + 4 < sizeof sizes; row++)
             at += (unsigned)snprintf(sizes + at, sizeof sizes - at, row == 0 ? "%u" : " %u", u8(sizes_at + row));
         logf("doa3 costumes: select %u: %u rows [%s] are %u rows, a costume each", select, rows, sizes, split);
@@ -191,7 +291,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites)
         return;
     }
     if (dropped != 0)
-        logf("doa3 costumes: %u costumes past the panel's nine rows are not offered", dropped);
+        logf("doa3 costumes: %u costumes past the %u rows offered are not listed", dropped, g_cap);
 
     g_sites = &sites;
     codepatch::branch(sites.menu_total, 0xE9, (const void *)&doa3_menu_total);

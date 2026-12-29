@@ -80,6 +80,6 @@ void install_dead_or_alive(const GameInstall &g)
     install_disc_marker(g.profile);
     const PatchSites *s = g.profile.patch_sites; // Ultimate's: the call its saves ask the console's address with
     if (s && s->doa_save_xnaddr_call) install_save_address(s->doa_save_xnaddr_call);
-    if (s && s->doa3_costumes) install_doa3_costumes(*s->doa3_costumes); // Dead or Alive 3's: a row a costume
+    if (s && s->doa3_costumes) install_doa3_costumes(*s->doa3_costumes, g.text_va, g.text_size); // Dead or Alive 3's: a row a costume
     g_game_hooks.soundtracks = g.profile.game == Game::DeadOrAliveXtreme; // docs/42 §3
 }

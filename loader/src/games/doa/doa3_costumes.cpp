@@ -63,6 +63,7 @@ uint8_t g_row_tier[kSelects][kMostRows]; // the game's own row each of them came
 uint8_t g_tiers[kSelects];               // the rows the game's own table has
 uint8_t g_split[kSelects];               // the rows the select has now
 unsigned g_cap = kPageRows;              // rows the select offers at most: the panel's nine, or more with the pages
+bool g_show_all;                         // every row, whatever the save has earned (--game-option doa3_costume_unlock=1)
 
 uint8_t u8(uint32_t at) { return *(const uint8_t *)(uintptr_t)at; }
 
@@ -96,6 +97,7 @@ unsigned rows_now(unsigned select)
     const unsigned prefix = u8(g_sites->select_to_prefix + select);
     if (prefix >= kPrefixes) return g_split[select];
     unsigned earned = u8(g_sites->unlocked + prefix);
+    if (g_show_all) earned = tiers; // a test's: every row the disc has, whatever the save has earned
     if (earned > tiers) earned = tiers;
     unsigned split = 0;
     for (unsigned row = 0; row < g_split[select]; row++)
@@ -328,6 +330,12 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
         logf("doa3 costumes: the tables are not this build's (%u of %u selects read as described): the select is left as it is",
              looked - wrong, looked);
         return;
+    }
+
+    std::wstring unlock;
+    if (game_option("doa3_costume_unlock", unlock) && unlock == L"1") {
+        g_show_all = true;
+        logf("doa3 costumes: every row is offered, whatever the save has earned (--game-option doa3_costume_unlock=1)");
     }
 
     // The pages: the game's own draw is wrapped at each of its calls, so the rows shown are those of the page the

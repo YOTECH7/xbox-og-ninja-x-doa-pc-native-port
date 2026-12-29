@@ -50,8 +50,9 @@ constexpr unsigned kSelects = 25;   // the character grid's slots (the select in
 constexpr unsigned kPrefixes = 19;  // the characters the costume scan looks for
 constexpr unsigned kPageRows = 9;   // the COS rows the panel holds
 constexpr unsigned kVariants = 3;   // the most variants a row of the game's has
-constexpr unsigned kSides = 4;      // the select's player records, one a column
 constexpr unsigned kMostRows = 127; // the game's row count is a signed byte's
+
+constexpr unsigned kSides = 4; // the select's player records, one a column
 
 const Doa3CostumeSites *g_sites;
 
@@ -92,41 +93,43 @@ unsigned rows_now(unsigned select)
     return split + (save < room ? save : room);
 }
 
+} // namespace
+
 // ---- The pages -----------------------------------------------------------------------------------------------------
 // A player's record keeps its active selection in +0x16 and each selection's row in [+0x16], a signed byte: the draw
-// reads the row the cursor stands on the same way.
+// reads the row the cursor stands on the same way. These are named by the thunks' inline assembly, which takes C names:
+// the game's own draw, what it returned, and the rows moved for it.
+uint32_t g_doa3_draw;
+uint32_t g_doa3_draw_result;
 
-uint32_t g_draw;      // the game's own costume list draw
-uint32_t g_result;    // what it returned, kept over the rows put back
-unsigned g_shifted;
-struct Shifted {
+struct Doa3Shifted {
     uint32_t at;
     uint8_t row;
-} g_shift[kSides];
+};
+Doa3Shifted g_doa3_shift[kSides];
+unsigned g_doa3_shifted;
 
-void shift_rows(uint32_t context)
+extern "C" void __cdecl doa3_shift_rows(uint32_t context)
 {
-    g_shifted = 0;
+    g_doa3_shifted = 0;
     for (unsigned side = 0; side < kSides; side++) {
         const uint32_t player = context + 0x10 + side * 0x38;
         if (u8(player + 0x13) == 0 || u32(player + 0x34) != 1) continue; // a record this screen does not draw
         const uint32_t at = (uint32_t)((int32_t)player + (int32_t)(int8_t)u8(player + 0x16));
         const uint8_t row = u8(at);
         if (row < kPageRows) continue; // the first page: as it is
-        g_shift[g_shifted].at = at;
-        g_shift[g_shifted].row = row;
-        g_shifted++;
+        g_doa3_shift[g_doa3_shifted].at = at;
+        g_doa3_shift[g_doa3_shifted].row = row;
+        g_doa3_shifted++;
         put_u8(at, (uint8_t)(row - row / kPageRows * kPageRows));
     }
 }
 
-void unshift_rows()
+extern "C" void __cdecl doa3_unshift_rows()
 {
-    for (unsigned i = 0; i < g_shifted; i++) put_u8(g_shift[i].at, g_shift[i].row);
-    g_shifted = 0;
+    for (unsigned i = 0; i < g_doa3_shifted; i++) put_u8(g_doa3_shift[i].at, g_doa3_shift[i].row);
+    g_doa3_shifted = 0;
 }
-
-} // namespace
 
 extern "C" unsigned __cdecl doa3_menu_rows(unsigned select) { return rows_now(select); }
 
@@ -157,18 +160,18 @@ extern "C" __declspec(naked) void doa3_draw_thunk()
         mov ecx, dword ptr [esp + 8]
         pushad
         push edx
-        call shift_rows
+        call doa3_shift_rows
         add esp, 4
         popad
         push ecx
         push eax
-        call dword ptr [g_draw]
+        call dword ptr [g_doa3_draw]
         add esp, 8
-        mov dword ptr [g_result], eax
+        mov dword ptr [g_doa3_draw_result], eax
         pushad
-        call unshift_rows
+        call doa3_unshift_rows
         popad
-        mov eax, dword ptr [g_result]
+        mov eax, dword ptr [g_doa3_draw_result]
         ret
     }
 }
@@ -233,7 +236,7 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
             wrapped++;
         }
         if (wrapped != 0) {
-            g_draw = sites.draw;
+            g_doa3_draw = sites.draw;
             g_cap = kMostRows;
             std::wstring most;
             if (game_option("doa3_costume_max", most)) {

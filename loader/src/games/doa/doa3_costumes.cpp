@@ -131,6 +131,48 @@ constexpr uint32_t kModelLoadCall = 0x0008558C; // its only call
 constexpr unsigned kLoanBase = 0xF8;            // name slots lent to the players: two each
 constexpr unsigned kMostSave = 24;              // the most save costumes a character keeps (ids 0x40 to 0x57)
 
+// ---- A save costume's name ------------------------------------------------------------------------------------------
+// The game turns a costume's id into a name through its slot table: the entry at 0x005B1E58 + (prefix * 7 + (id - 0x40))
+// holds the two name slots of its .cat and .xpr, 0x8000 | slot each. That table holds seven a character, so a save costume
+// past the seventh reads the next character's entry - another character's name - and the last character reads past the
+// table altogether. The lookup is wrapped at 0x00084172, where the entry's address is worked out: the seven are the
+// game's own, and the ones past them are lent slots of ours, filled with the costume's own two names.
+constexpr uint32_t kNameLookupSite = 0x00084172; // lea eax, [ecx * 4 + 0x005B1E58]: the entry the name is read from
+const uint8_t kNameLookupBytes[5] = {0x8D, 0x04, 0x8D, 0x58, 0x1E};
+constexpr uint32_t kNameLookupBack = 0x0008418D; // movzx ecx, bl: the word read from the entry, once it is chosen
+constexpr unsigned kNamePoolBase = 0x90;         // the name slots lent here: the scan's own are 0 to 0x84
+constexpr unsigned kNamePoolPairs = 48;          // two slots a costume, 0x90 to 0xEF
+constexpr unsigned kNoNameSlot = 0x8F;           // a name for a row the save has no costume for: nothing
+
+struct Doa3NameLoan {
+    uint16_t prefix;
+    uint8_t costume;
+    uint8_t taken;
+};
+Doa3NameLoan g_doa3_name_loan[kNamePoolPairs];
+uint32_t g_doa3_name_entries[kNamePoolPairs];
+unsigned g_doa3_name_next;
+uint32_t g_doa3_name_back = kNameLookupBack;
+uint32_t g_doa3_name_result;
+
+extern "C" uint32_t __cdecl doa3_name_entry(unsigned costume, unsigned index);
+
+// The entry the lookup reads its word from: the game's own for its seven, ours past them.
+extern "C" __declspec(naked) void doa3_name_thunk()
+{
+    __asm {
+        pushad
+        push eax
+        push ecx
+        call doa3_name_entry
+        add esp, 8
+        mov dword ptr [g_doa3_name_result], eax
+        popad
+        mov eax, dword ptr [g_doa3_name_result]
+        jmp dword ptr [g_doa3_name_back]
+    }
+}
+
 struct Doa3SaveCostume {
     char cat[16];
     char xpr[16];
@@ -421,6 +463,37 @@ extern "C" __declspec(naked) void doa3_scan_thunk()
     }
 }
 
+// The entry a save costume's name is read from: the game's own table for its seven, a lent slot of ours past them, and
+// a slot that holds nothing for a row the save has no costume for.
+extern "C" uint32_t __cdecl doa3_name_entry(unsigned costume, unsigned index)
+{
+    if (costume < 7 || index < costume) return kSlotTable + 4 * index;
+    const unsigned prefix = (index - costume) / 7;
+    if (prefix >= kPrefixes || costume >= kMostSave || costume >= g_doa3_save_count[prefix]) {
+        static uint32_t none;
+        if (none == 0) { // a slot that holds nothing: a row without a costume has no name rather than another's
+            char empty[16] = {};
+            codepatch::put(kNameTable + kNoNameSlot * 16, empty, sizeof empty);
+            none = (0x8000u | kNoNameSlot) | ((0x8000u | kNoNameSlot) << 16);
+        }
+        return (uint32_t)(uintptr_t)&none;
+    }
+    for (unsigned i = 0; i < kNamePoolPairs; i++) {
+        const Doa3NameLoan &loan = g_doa3_name_loan[i];
+        if (loan.taken == 0 || loan.prefix != prefix || loan.costume != costume) continue;
+        return (uint32_t)(uintptr_t)&g_doa3_name_entries[i];
+    }
+    const unsigned i = g_doa3_name_next++ % kNamePoolPairs;
+    const unsigned cat_slot = kNamePoolBase + i * 2, xpr_slot = cat_slot + 1;
+    doa3_loan_name(cat_slot, g_doa3_save[prefix][costume].cat);
+    doa3_loan_name(xpr_slot, g_doa3_save[prefix][costume].xpr);
+    g_doa3_name_loan[i].prefix = (uint16_t)prefix;
+    g_doa3_name_loan[i].costume = (uint8_t)costume;
+    g_doa3_name_loan[i].taken = 1;
+    g_doa3_name_entries[i] = (0x8000u | cat_slot) | ((0x8000u | xpr_slot) << 16);
+    return (uint32_t)(uintptr_t)&g_doa3_name_entries[i];
+}
+
 // A save costume's id, for the model loader: the costume is lent name slots of the player's, the game's slot table is
 // pointed at them, and the id the game's own load is given is that table's entry for the player. A disc costume, or one
 // our scan did not find, is left as it is.
@@ -629,6 +702,19 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
         logf("doa3 costumes: the scan and the model loader are not where they are expected (0x%08x, 0x%08x): the save "
              "costumes stay the game's seven",
              kScanCall, kModelLoadCall);
+    }
+
+    // A save costume's name: the game's own table holds seven a character, so its lookup is wrapped past them.
+    if (codepatch::is(kNameLookupSite, kNameLookupBytes, sizeof kNameLookupBytes)) {
+        codepatch::branch(kNameLookupSite, 0xE9, (const void *)&doa3_name_thunk);
+        logf("doa3 costumes: a save costume's name is read from the game's table for its seven and from lent slots past "
+             "them (0x%08x)",
+             kNameLookupSite);
+    } else {
+        const uint8_t *found = (const uint8_t *)(uintptr_t)kNameLookupSite;
+        logf("doa3 costumes: the name lookup at 0x%08x is not as expected (found %02x %02x %02x %02x %02x): a save "
+             "costume past the seventh shows another character's name",
+             kNameLookupSite, found[0], found[1], found[2], found[3], found[4]);
     }
 
     codepatch::branch(sites.menu_total, 0xE9, (const void *)&doa3_menu_total);

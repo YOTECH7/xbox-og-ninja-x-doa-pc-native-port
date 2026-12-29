@@ -39,11 +39,15 @@
 #include "games/patch_sites.h"
 #include "image.h"
 
+#include <windows.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -108,6 +112,31 @@ unsigned rows_now(unsigned select)
 }
 
 } // namespace
+
+// ---- More save costumes a character ---------------------------------------------------------------------------------
+// The game's own scan keeps a character's first seven save costumes: its slot table is 19 rows of seven. Our scan reads
+// the same folder (the title's TDATA folder) and keeps up to kMostSave a character, and the model loader is wrapped: a
+// save costume's two files are lent to the name table, two slots a player, and the game's own load does the rest.
+constexpr uint32_t kPrefixesTable = 0x00302C58; // the 19 character prefixes the scan looks for, a pointer each
+constexpr uint32_t kSlotTable = 0x005B1E58;     // 19 x 7 dwords: a costume's .cat (low word) and .xpr (high), 0x8000 | name
+constexpr uint32_t kNameTable = 0x005B2140;     // 256 names, 16 bytes each
+constexpr uint32_t kSaveCounts = 0x005B3174;    // 19 bytes: the save costumes found, a character
+constexpr uint32_t kScan = 0x00086AD0;          // the game's scan of the folder (no arguments)
+constexpr uint32_t kScanCall = 0x000874DE;      // its only call
+constexpr uint32_t kModelLoad = 0x00086060;     // the model loader: id in AL, select in CL, player on the stack
+constexpr uint32_t kModelLoadCall = 0x0008558C; // its only call
+constexpr unsigned kLoanBase = 0xF8;            // name slots lent to the players: two each
+constexpr unsigned kMostSave = 24;              // the most save costumes a character keeps (ids 0x40 to 0x57)
+
+struct Doa3SaveCostume {
+    char cat[16];
+    char xpr[16];
+};
+Doa3SaveCostume g_doa3_save[kPrefixes][kMostSave];
+uint8_t g_doa3_save_count[kPrefixes];
+uint32_t g_doa3_scan = kScan;
+uint32_t g_doa3_model_load = kModelLoad;
+uint32_t g_doa3_model_id;
 
 // ---- The row numbers -----------------------------------------------------------------------------------------------
 // The game draws a row's number with one digit sprite: "COS." and (row + 1) % 10. Past nine rows a page needs two, so
@@ -264,6 +293,120 @@ extern "C" __declspec(naked) void doa3_digits_thunk()
         add esp, 8
         mov esi, dword ptr [0x0029BC0C]
         jmp dword ptr [g_doa3_digits_back]
+    }
+}
+
+// The title's save folder on the host: \Device\Harddisk0\Partition1\TDATA\<title>.
+std::wstring doa3_save_folder(uint32_t title)
+{
+    wchar_t name[9];
+    swprintf(name, 9, L"%08X", title);
+    return host_full_path(g_cfg.hdd_dir) + L"\\Partition1\\TDATA\\" + name;
+}
+
+// A save costume's file name, 15 letters at most, into a name table slot the model loader lends it.
+void doa3_loan_name(unsigned slot, const char *name)
+{
+    char buf[16] = {};
+    strncpy(buf, name, sizeof buf - 1);
+    codepatch::put(kNameTable + slot * 16, buf, sizeof buf);
+}
+
+// The folder's costumes for every character the scan looks for, the first kMostSave of each in name order; then the
+// counts the select reads. The game's own scan keeps the seven its table holds, and has already run.
+void doa3_scan_saves(uint32_t title)
+{
+    const std::wstring folder = doa3_save_folder(title);
+    unsigned total = 0, characters = 0;
+    for (unsigned prefix = 0; prefix < kPrefixes; prefix++) {
+        g_doa3_save_count[prefix] = 0;
+        if (prefix == 12 || prefix == 16) continue; // the two the scan skips (no character of their own)
+        const char *name = (const char *)(uintptr_t)u32(kPrefixesTable + 4 * prefix);
+        if (name == nullptr || name[0] == '\0') continue;
+        WIN32_FIND_DATAW find;
+        const std::wstring pattern = folder + L"\\" + widen(name) + L"??.xpr";
+        HANDLE h = FindFirstFileW(pattern.c_str(), &find);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        std::vector<std::string> found;
+        do {
+            if (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            char narrow[64] = {};
+            if (WideCharToMultiByte(CP_ACP, 0, find.cFileName, -1, narrow, sizeof narrow - 1, nullptr, nullptr) == 0)
+                continue;
+            for (char &c : narrow)
+                if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            const size_t len = strlen(narrow), base = strlen(name);
+            if (len != base + 6 || strncmp(narrow, name, base) != 0 || strcmp(narrow + len - 4, ".xpr") != 0) continue;
+            std::string stem(narrow, len - 4);
+            if (GetFileAttributesW((folder + L"\\" + widen(stem + ".cat")).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+            found.push_back(stem);
+        } while (FindNextFileW(h, &find));
+        FindClose(h);
+        std::sort(found.begin(), found.end());
+        for (const std::string &stem : found) {
+            if (g_doa3_save_count[prefix] == kMostSave) break;
+            Doa3SaveCostume &c = g_doa3_save[prefix][g_doa3_save_count[prefix]++];
+            strncpy(c.cat, (stem + ".cat").c_str(), sizeof c.cat - 1);
+            strncpy(c.xpr, (stem + ".xpr").c_str(), sizeof c.xpr - 1);
+            total++;
+        }
+        if (g_doa3_save_count[prefix] != 0) characters++;
+    }
+    for (unsigned prefix = 0; prefix < kPrefixes; prefix++) put_u8(kSaveCounts + prefix, g_doa3_save_count[prefix]);
+    logf("doa3 costumes: the save folder has %u costumes for %u characters (the game's own scan keeps seven)", total,
+         characters);
+}
+
+// After the game's own scan: ours, for the title whose folder it reads.
+extern "C" void __cdecl doa3_scan_after()
+{
+    if (g_sites != nullptr) doa3_scan_saves(g_sites->title_id);
+}
+
+// The game's scan, then ours: the counts it writes are the seven its table holds.
+extern "C" __declspec(naked) void doa3_scan_thunk()
+{
+    __asm {
+        pushad
+        call dword ptr [g_doa3_scan]
+        call doa3_scan_after
+        popad
+        ret
+    }
+}
+
+// A save costume's id, for the model loader: the costume is lent name slots of the player's, the game's slot table is
+// pointed at them, and the id the game's own load is given is that table's entry for the player. A disc costume, or one
+// our scan did not find, is left as it is.
+extern "C" unsigned __cdecl doa3_save_id(unsigned id, unsigned select, unsigned player)
+{
+    if (id < 0x40 || select >= kSelects) return id;
+    const unsigned prefix = u8(0x002FF868 + select);
+    const unsigned slot = id - 0x40;
+    if (prefix >= kPrefixes || slot >= g_doa3_save_count[prefix]) return id;
+    const unsigned p = player & 3;
+    const unsigned cat_slot = kLoanBase + p * 2, xpr_slot = cat_slot + 1;
+    doa3_loan_name(cat_slot, g_doa3_save[prefix][slot].cat);
+    doa3_loan_name(xpr_slot, g_doa3_save[prefix][slot].xpr);
+    set_u32(kSlotTable + 4 * (prefix * 7 + p), (0x8000u | xpr_slot) << 16 | (0x8000u | cat_slot));
+    return 0x40 + p;
+}
+
+extern "C" __declspec(naked) void doa3_model_thunk()
+{
+    __asm {
+        pushad
+        movzx eax, al
+        movzx ecx, cl
+        push dword ptr [esp + 0x24]
+        push ecx
+        push eax
+        call doa3_save_id
+        add esp, 0xc
+        mov dword ptr [g_doa3_model_id], eax
+        popad
+        movzx eax, byte ptr [g_doa3_model_id]
+        jmp dword ptr [g_doa3_model_load]
     }
 }
 
@@ -425,6 +568,20 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
         logf("doa3 costumes: %u costumes past the %u rows offered are not listed", dropped, g_cap);
 
     g_sites = &sites;
+
+    // More save costumes a character: the game's scan is followed by ours, and the model loader's id goes through the
+    // table ours fills. A build whose calls are not where they are expected keeps the game's seven.
+    if (codepatch::is_call(kScanCall, kScan) && codepatch::is_call(kModelLoadCall, kModelLoad)) {
+        codepatch::branch(kScanCall, 0xE8, (const void *)&doa3_scan_thunk);
+        codepatch::branch(kModelLoadCall, 0xE8, (const void *)&doa3_model_thunk);
+        logf("doa3 costumes: a character may list up to %u save costumes (0x%08x, 0x%08x)", kMostSave, kScanCall,
+             kModelLoadCall);
+    } else {
+        logf("doa3 costumes: the scan and the model loader are not where they are expected (0x%08x, 0x%08x): the save "
+             "costumes stay the game's seven",
+             kScanCall, kModelLoadCall);
+    }
+
     codepatch::branch(sites.menu_total, 0xE9, (const void *)&doa3_menu_total);
     logf("doa3 costumes: %u of %u characters list a row a costume, and the select counts them as it counted its own "
          "(0x%08x)",

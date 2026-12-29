@@ -86,6 +86,7 @@ struct Doa3CostumeSites {
     uint32_t save_counts;      // u8 per character prefix (19): its save costumes, as the scan counts them
     uint32_t menu_total;       // the select's row total (select in AL, rows in AL)
     uint32_t draw;             // the costume list's draw (the context in EDX, two stack arguments)
+    uint32_t title_id;         // its title's save folder: TDATA\<title>
 };
 
 struct PatchSites {
@@ -320,5 +321,6 @@ inline const Doa3CostumeSites kDoa3CostumesJp = {
     0x005B3174, // save_counts: the save costumes the scan found, a character prefix
     0x000CD7C0, // menu_total: the select's row total (select in AL, rows in AL)
     0x000D18A0, // draw: the costume list's draw, wrapped for the pages
+    0x54430001, // title_id: Dead or Alive 3 (Japan)'s save folder
 };
 inline const PatchSites kPatchSitesDoa3Jp = {nullptr, nullptr, nullptr, false, 0, &kDoa3CostumesJp};

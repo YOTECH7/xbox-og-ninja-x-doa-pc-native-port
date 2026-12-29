@@ -32,3 +32,5 @@ void install_tenchu(const GameInstall &g);
 // Dead or Alive 1, 2 Ultimate, 3 and Xtreme (games/doa/doa.cpp): Ultimate's disc marker and saves' address, Xtreme's
 // soundtracks
 void install_dead_or_alive(const GameInstall &g);
+// Dead or Alive 3's costume select, a row a disc costume (games/doa/doa3_costumes.cpp; called by its install)
+void install_doa3_costumes(const Doa3CostumeSites &sites);

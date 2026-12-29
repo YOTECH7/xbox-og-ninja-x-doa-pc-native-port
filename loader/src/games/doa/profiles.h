@@ -137,7 +137,7 @@ inline const BuildProfile kProfileDoa3Jp = {
     0x54430001, 28, Game::DeadOrAlive3, Program::Main,
     {{0x252060, 0x25206C}, {0x252070, 0x25216C}, {0x252170, 0x252184}},
     0x00210800, 0x0018C9D3, 0x0040A178, kDoa3JpQpc, 1, 0x0018B748, "DOA3JP", L"Dead or Alive 3",
-    false, nullptr, 0, nullptr, nullptr, &kCriLockDoa3Jp, nullptr, true,
+    false, nullptr, 0, nullptr, &kPatchSitesDoa3Jp, &kCriLockDoa3Jp, nullptr, true,
 };
 // ... its Asian disc ("Dead or Alive 3 (Asia, Korea) (En,Fr,De,Es,It)"): built again on 2002-11-28, title 54430001; the
 // European disc's libraries 0x3D40 further back, byte for byte but addresses, and its data files the European disc's

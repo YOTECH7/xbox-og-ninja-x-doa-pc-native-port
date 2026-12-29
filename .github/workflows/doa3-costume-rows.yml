@@ -1,0 +1,39 @@
+# Builds the seven game programs, the launcher and hayabusa.dll for the DOA3 costume-row work (games/doa/doa3_costumes.cpp)
+# and keeps the two files that change: Dead or Alive 3.exe and hayabusa.dll. The rules and the build's own tests are the
+# ones build.yml runs; nothing is packed or published.
+name: doa3-costume-rows
+on:
+  push:
+    branches: [doa3-costume-rows]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: doa3-costume-rows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  win32:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: The source's own rules
+        run: |
+          python -I tools/check_addresses.py
+          if ($LASTEXITCODE) { exit 1 }
+          python -I tools/check_layers.py
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Configure
+        run: cmake -S loader -B build -A Win32
+      - name: Build and test
+        run: cmake --build build --config RelWithDebInfo -j 4
+      - name: Keep the files that change
+        uses: actions/upload-artifact@v4
+        with:
+          name: doa3-costume-rows
+          if-no-files-found: error
+          path: |
+            build/RelWithDebInfo/Dead or Alive 3.exe
+            build/RelWithDebInfo/hayabusa.dll

@@ -81,7 +81,6 @@ struct Doa3CostumeSites {
     uint32_t disc_rows;        // u8 per select index (25): the disc's costume rows for that character
     uint32_t group_sizes;      // u32 per select index: pointer to the u8 size of each of those rows (1-3 variants)
     uint32_t disc_ids;         // u32 per select index: pointer to the u8 costume ids, a row's variants one after another
-    uint32_t id_counts;        // u32 per select index: how many ids that table holds (the sizes' sum)
     uint32_t unlocked;         // u8 per character prefix (19): the rows the player has earned
     uint32_t select_to_prefix; // u8 per select index: its character prefix's index
     uint32_t save_counts;      // u8 per character prefix (19): its save costumes, as the scan counts them
@@ -316,7 +315,6 @@ inline const Doa3CostumeSites kDoa3CostumesJp = {
     0x0029C70C, // disc_rows: the disc's rows, a select
     0x0029C790, // group_sizes: a select's pointer to its rows' variant counts
     0x0029C728, // disc_ids: a select's pointer to its costume ids, a row's variants together
-    0x0029C660, // id_counts: a select's count of those ids
     0x0059FB16, // unlocked: the rows earned, a character prefix
     0x002FF868, // select_to_prefix: a select's character prefix
     0x005B3174, // save_counts: the save costumes the scan found, a character prefix

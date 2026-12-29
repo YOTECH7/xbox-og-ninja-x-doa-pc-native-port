@@ -13,9 +13,10 @@
 // The tables (kDoa3CostumesJp, games/patch_sites.h; addresses of the Japan 3.1 disc, from the DOA3 port's notes on its
 // select screen, project/docs of NoRain211/Shizzo3 - no code of theirs is used here):
 //   0x0029C70C  u8 per select index (25): the disc's rows for that character
-//   0x0029C790  u32 per select index: pointer to the u8 size of each of those rows (1-3 variants)
+//   0x0029C790  u32 per select index: pointer to the u8 size of each of those rows (1-4 in Japan 3.1)
 //   0x0029C728  u32 per select index: pointer to the u8 costume ids, a row's variants one after another
-//   0x0029C660  u32 per select index: how many ids that table holds (the sizes' sum: checked before anything changes)
+//   0x0029C660  u8 per select index: the character's entries in the disc costume table (0x00301640), which this does not
+//               touch: it is not the row table's length
 //   0x0059FB16  u8 per character prefix (19): the rows the player has earned
 //   0x002FF868  u8 per select index: its character prefix's index
 //   0x005B3174  u8 per character prefix (19): its save costumes, as the scan counts them
@@ -49,7 +50,7 @@ namespace {
 constexpr unsigned kSelects = 25;   // the character grid's slots (the select index)
 constexpr unsigned kPrefixes = 19;  // the characters the costume scan looks for
 constexpr unsigned kPageRows = 9;   // the COS rows the panel holds
-constexpr unsigned kVariants = 3;   // the most variants a row of the game's has
+constexpr unsigned kVariants = 8;   // the most variants a row of the game's may have (Japan 3.1's most is 4)
 constexpr unsigned kMostRows = 127; // the game's row count is a signed byte's
 
 constexpr unsigned kSides = 4; // the select's player records, one a column
@@ -185,41 +186,35 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
     }
 
     // Every select's tables as described, before any of them is changed: a build whose tables differ is left alone.
-    unsigned looked = 0, wrong = 0, ambiguous = 0;
+    unsigned looked = 0, wrong = 0;
     for (unsigned select = 0; select < kSelects; select++) {
         const unsigned rows = u8(sites.disc_rows + select);
         if (rows == 0) continue; // no disc costumes of its own (a slot the game does not fill)
         looked++;
         const uint32_t sizes_at = u32(sites.group_sizes + 4 * select);
         const uint32_t ids_at = u32(sites.disc_ids + 4 * select);
-        const uint32_t count = u32(sites.id_counts + 4 * select);
         bool shape = rows <= kMostRows && in_xbe_image(sizes_at) && in_xbe_image(ids_at);
-        unsigned sum = 0, three = 0;
+        unsigned sum = 0;
         for (unsigned row = 0; shape && row < rows; row++) {
             const unsigned variants = u8(sizes_at + row);
             if (variants < 1 || variants > kVariants) shape = false;
             sum += variants;
-            three += (variants == kVariants) ? 1u : 0u;
         }
-        if (!shape || count != sum) {
-            if (wrong++ == 0)
-                logf("doa3 costumes: select %u's table is not as expected (rows %u, sizes 0x%08x, ids 0x%08x, ids counted %u, "
-                     "sizes' sum %u): nothing changed",
-                     select, rows, sizes_at, ids_at, count, sum);
+        if (!shape) {
+            logf("doa3 costumes: select %u's rows are not as expected (rows %u, sizes 0x%08x, ids 0x%08x): nothing changed",
+                 select, rows, sizes_at, ids_at);
+            wrong++;
             continue;
         }
-        // Three variants a row and no other: the ids' count is the same whether a row's ids are kept together or three
-        // a row, so where they sit cannot be told, and this select is left as it is rather than guessed at.
-        if (three == rows) ambiguous++;
+        char sizes[4 * kMostRows + 1] = "";
+        for (unsigned row = 0, at = 0; row < rows && at + 4 < sizeof sizes; row++)
+            at += (unsigned)snprintf(sizes + at, sizeof sizes - at, row == 0 ? "%u" : " %u", u8(sizes_at + row));
+        logf("doa3 costumes: select %u: %u rows [%s], %u costumes, at sizes 0x%08x ids 0x%08x", select, rows, sizes, sum,
+             sizes_at, ids_at);
     }
     if (wrong != 0 || looked == 0) {
         logf("doa3 costumes: the tables are not this build's (%u of %u selects read as described): the select is left as it is",
              looked - wrong, looked);
-        return;
-    }
-    if (ambiguous == looked) {
-        logf("doa3 costumes: every row of every select has three variants: where a row's ids sit cannot be told from the "
-             "tables, so nothing is changed");
         return;
     }
 
@@ -282,7 +277,6 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
         put_u8(sites.disc_rows + select, (uint8_t)split);
         put_u32(sites.group_sizes + 4 * select, (uint32_t)(uintptr_t)g_sizes[select]);
         put_u32(sites.disc_ids + 4 * select, (uint32_t)(uintptr_t)g_ids[select]);
-        put_u32(sites.id_counts + 4 * select, split);
         changed++;
         char sizes[4 * kMostRows + 1] = "";
         for (unsigned row = 0, at = 0; row < rows && at + 4 < sizeof sizes; row++)

@@ -173,12 +173,15 @@ struct Doa3Shifted {
 Doa3Shifted g_doa3_shift[kSides];
 unsigned g_doa3_shifted;
 uint8_t g_doa3_logged_page[kSides] = {0xFF, 0xFF, 0xFF, 0xFF}; // the page each player's list was last logged on
+unsigned g_doa3_page_logs; // the page starts logged so far (four at most)
 
 // The row a player's cursor stands on in the whole list: the one this draw moved out of its page. The draw itself sees
-// the page's row, so both the number and the page's length are worked out from here.
-unsigned absolute_row(uint32_t player)
+// the page's row, so both the number and the page's length are worked out from here. record: the draw's own pointer,
+// the player's record + 0x16, its active selection's offset at the record and the row at the player's base + that.
+unsigned absolute_row(uint32_t record)
 {
-    const uint32_t at = (uint32_t)((int32_t)player + (int32_t)(int8_t)u8(player + 0x16));
+    const uint32_t base = record - 0x16;
+    const uint32_t at = (uint32_t)((int32_t)base + (int32_t)(int8_t)u8(record));
     for (unsigned i = 0; i < g_doa3_shifted; i++)
         if (g_doa3_shift[i].at == at) return g_doa3_shift[i].row;
     return u8(at);
@@ -264,12 +267,16 @@ extern "C" __declspec(naked) void doa3_draw_digit()
 // player: the record the draw is working on (+0x16 is its active selection's offset, its row at [+0x16]); drawn: the
 // row as the draw counts it, 1 for the page's first. The cursor's row is the one doa3_shift_rows moved for this draw,
 // so its place in the whole list is kept there: on the second page the number is 10, not 1.
-extern "C" void __cdecl doa3_draw_number(uint32_t player, uint32_t drawn)
+extern "C" void __cdecl doa3_draw_number(uint32_t record, uint32_t drawn)
 {
     const uint32_t base = u32(kDigit);
     const uint16_t x = u16(kOriginX);
-    const unsigned selected = absolute_row(player);
+    const unsigned selected = absolute_row(record);
     const unsigned number = selected / kPageRows * kPageRows + drawn;
+    if (drawn == 1 && g_doa3_page_logs < 4) { // the page's first row: what the page starts at, and the number it draws
+        g_doa3_page_logs++;
+        logf("doa3 costumes: a page starts at row %u, its first row numbered %u", selected + 1, number);
+    }
     if (number < 10) {
         set_u32(kDigit, base + number);
         doa3_draw_digit();
@@ -287,11 +294,11 @@ extern "C" void __cdecl doa3_draw_number(uint32_t player, uint32_t drawn)
 
 // The rows the draw itself is given (its call of the row total at 0x000D1903): the page's, from the row the cursor
 // stands on. The list's own total, which the row cycle reads, is the whole of it.
-extern "C" unsigned __cdecl doa3_page_rows(uint32_t player, uint32_t select)
+extern "C" unsigned __cdecl doa3_page_rows(uint32_t record, uint32_t select)
 {
     const unsigned rows = rows_now(select);
-    if (rows <= kPageRows || player == 0) return rows;
-    const unsigned selected = absolute_row(player);
+    if (rows <= kPageRows || record == 0) return rows;
+    const unsigned selected = absolute_row(record);
     const unsigned first = selected / kPageRows * kPageRows;
     if (first >= rows) return rows < kPageRows ? rows : kPageRows;
     const unsigned left = rows - first;

@@ -229,7 +229,22 @@ constexpr uint32_t kRosterCountSite = 0x000CCA14;  // mov edi, 16: the character
 const uint8_t kRosterCountBytes[5] = {0xBF, 0x10, 0x00, 0x00, 0x00};
 constexpr uint32_t kRosterColumnsFrom = 0x000CCA30; // the nine columns' own cmp eax, 16
 constexpr uint32_t kRosterColumnsTo = 0x000CCB60;
-constexpr unsigned kRosterCharacters = 17;          // 16 and Ein
+constexpr unsigned kRosterCharacters = 16;          // the places the grid lays out
+
+// Ein's own place in the roster (0x009B76B0): the eighth, where the game would put him, taken from the last place so the
+// count the grid lays itself out by does not change. Written again whenever the select asks, for a roster built before
+// the patch above was in place.
+void doa3_put_ein()
+{
+    const uint32_t roster = 0x009B76B0, count_at = 0x0029CB14;
+    const unsigned count = u32(count_at);
+    if (count < 2 || count > 24) return;
+    for (unsigned i = 0; i < count; i++)
+        if (u8(roster + i) == 8) return; // he is there already
+    for (unsigned i = count - 1; i > 8; i--) put_u8(roster + i, u8(roster + i - 1));
+    put_u8(roster + 8, 8);
+    logf("doa3 costumes: Ein is put in the roster's eighth place; it still holds %u characters", count);
+}
 
 // The tables the select reads, once, so a character's place in the roster can be found: 25 bytes each, a select's own.
 void doa3_log_roster()
@@ -249,6 +264,7 @@ void doa3_log_roster()
 
 extern "C" unsigned __cdecl doa3_menu_rows(unsigned select)
 {
+    doa3_put_ein();
     const unsigned rows = rows_now(select);
     static bool roster_logged;
     if (!roster_logged) {
@@ -441,6 +457,7 @@ void doa3_scan_saves(uint32_t title)
 extern "C" void __cdecl doa3_scan_after()
 {
     if (g_sites != nullptr) doa3_scan_saves(g_sites->title_id);
+    doa3_put_ein();
 }
 
 // The game's scan, then ours: the counts it writes are the seven its table holds.
@@ -665,32 +682,20 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
              kScanCall, kModelLoadCall);
     }
 
-    // Ein: the roster's own skip of him taken out, and the characters it holds widened by one.
-    unsigned columns = 0;
-    bool ein_ok = codepatch::is(kRosterSkipSite, kRosterSkipBytes, sizeof kRosterSkipBytes) &&
-                  codepatch::is(kRosterCountSite, kRosterCountBytes, sizeof kRosterCountBytes);
-    if (ein_ok) {
+    // Ein: the roster's own skip of him taken out. Its places stay as they are - the grid lays out count / 2 rows of
+    // two, so a seventeenth character has nowhere to be drawn - and his place is taken from the roster's last one.
+    if (codepatch::is(kRosterSkipSite, kRosterSkipBytes, sizeof kRosterSkipBytes)) {
         const uint8_t skip[5] = {0x90, 0x90, 0x90, 0x90, 0x90};
         codepatch::put(kRosterSkipSite, skip, sizeof skip);
-        const uint8_t count[5] = {0xBF, (uint8_t)kRosterCharacters, 0x00, 0x00, 0x00};
-        codepatch::put(kRosterCountSite, count, sizeof count);
-        for (uint32_t at = kRosterColumnsFrom; at + 3 <= kRosterColumnsTo; at++) {
-            const uint8_t *found = (const uint8_t *)(uintptr_t)at;
-            if (found[0] != 0x83 || found[1] != 0xF8 || found[2] != 0x10) continue;
-            const uint8_t wider[3] = {0x83, 0xF8, (uint8_t)kRosterCharacters};
-            codepatch::put(at, wider, sizeof wider);
-            columns++;
-        }
-    }
-    if (ein_ok && columns != 0)
-        logf("doa3 costumes: Ein is in the roster (0x%08x skipped him, %u columns now hold %u characters)", kRosterSkipSite,
-             columns, kRosterCharacters);
-    else
+        logf("doa3 costumes: the roster no longer skips Ein (0x%08x), and he takes the last of its %u places", kRosterSkipSite,
+             kRosterCharacters);
+    } else {
         logf("doa3 costumes: the roster's build is not as expected at 0x%08x (found %02x %02x %02x %02x %02x): Ein stays "
              "out",
              kRosterSkipSite, ((const uint8_t *)(uintptr_t)kRosterSkipSite)[0], ((const uint8_t *)(uintptr_t)kRosterSkipSite)[1],
              ((const uint8_t *)(uintptr_t)kRosterSkipSite)[2], ((const uint8_t *)(uintptr_t)kRosterSkipSite)[3],
              ((const uint8_t *)(uintptr_t)kRosterSkipSite)[4]);
+    }
 
     codepatch::branch(sites.menu_total, 0xE9, (const void *)&doa3_menu_total);
     logf("doa3 costumes: %u characters read; %s", looked,

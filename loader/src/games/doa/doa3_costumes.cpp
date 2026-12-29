@@ -187,12 +187,27 @@ extern "C" void __cdecl doa3_unlock_all()
     }
 }
 
+// The roster itself, the 18 characters the select builds when 0x005A0B47 is set (its own debug branch at 0x000CCA13:
+// the identity 0 to 17, the count 18). Written here because the save is loaded after this patch is installed and the
+// roster is built after the save: the flag alone is gone by the time the builder reads it.
+extern "C" void __cdecl doa3_all_characters()
+{
+    if (g_doa3_keep_save) return;
+    const uint32_t roster = 0x009B76B0, count_at = 0x0029CB14;
+    const unsigned count = u32(count_at);
+    if (count >= 18) return;
+    for (unsigned i = 0; i < 18; i++) put_u8(roster + i, (uint8_t)i);
+    put_u32(count_at, 18);
+    logf("doa3 costumes: the roster is the 18 characters, Ein among them (it held %u)", count);
+}
+
 // The grid's own call, wrapped: the unlock bytes are written before it is drawn, its arguments and return its own.
 extern "C" __declspec(naked) void doa3_grid_thunk()
 {
     __asm {
         pushad
         call doa3_unlock_all
+        call doa3_all_characters
         popad
         jmp dword ptr [g_doa3_grid]
     }
@@ -473,6 +488,8 @@ void doa3_scan_saves(uint32_t title)
 extern "C" void __cdecl doa3_scan_after()
 {
     if (g_sites != nullptr) doa3_scan_saves(g_sites->title_id);
+    doa3_unlock_all();
+    doa3_all_characters();
 }
 
 // The game's scan, then ours: the counts it writes are the seven its table holds.

@@ -141,6 +141,63 @@ uint32_t g_doa3_scan = kScan;
 uint32_t g_doa3_model_load = kModelLoad;
 uint32_t g_doa3_model_id;
 
+// ---- Everything unlocked -------------------------------------------------------------------------------------------
+// The recomp's own "Unlock all characters, costumes and Theater movies" switch (MattPonton/doa3-recomp, game/debug_settings.c,
+// doa3_debug_unlock_read8): the menus read 0x0059FB16 (19 bytes, the costume rows a character has), 0x005A0B47 (the roster's
+// own everything flag - the select's builder takes its 18-character branch when it is set), 0x005A0C72, and the nineteen
+// bytes at 0x005A0B49 (the characters, the endings and the Theater). There the switch returns the larger of the save's value
+// and these; here the same bytes are written before the select reads them. The save itself is not touched.
+constexpr uint32_t kRowsEarned = 0x0059FB16; // the rows the save has earned, a character prefix
+constexpr uint32_t kRosterFlag = 0x005A0B47; // the roster's own everything flag: the 18 characters, Ein among them
+constexpr uint32_t kUnlockFlags[] = {0x005A0C72};
+constexpr uint32_t kTheaterFrom = 0x005A0B49, kTheaterTo = 0x005A0B5C; // nineteen bytes: characters, endings, Theater
+const uint8_t kRowsAll[19] = {4, 3, 3, 3, 3, 5, 3, 3, 3, 3, 4, 3, 2, 3, 3, 4, 2, 3, 3}; // the disc's rows, a character
+constexpr uint32_t kGrid = 0x000CE8E0;     // the character grid's draw: the roster, count / 2 rows of two
+constexpr uint32_t kGridCall = 0x000CE5D0; // its only call
+uint32_t g_doa3_grid = kGrid;
+bool g_doa3_keep_save; // --game-option doa3_unlock_all=0: the save's own rows and characters
+unsigned g_doa3_unlock_logs;
+
+extern "C" void __cdecl doa3_unlock_all()
+{
+    if (g_doa3_keep_save) return;
+    unsigned changed = 0;
+    for (unsigned i = 0; i < 19; i++)
+        if (u8(kRowsEarned + i) < kRowsAll[i]) {
+            put_u8(kRowsEarned + i, kRowsAll[i]);
+            changed++;
+        }
+    if (u8(kRosterFlag) == 0) {
+        put_u8(kRosterFlag, 1);
+        changed++;
+    }
+    for (uint32_t at : kUnlockFlags)
+        if (u8(at) == 0) {
+            put_u8(at, 1);
+            changed++;
+        }
+    for (uint32_t at = kTheaterFrom; at < kTheaterTo; at++)
+        if (u8(at) == 0) {
+            put_u8(at, 1);
+            changed++;
+        }
+    if (changed != 0 && g_doa3_unlock_logs < 8) {
+        g_doa3_unlock_logs++;
+        logf("doa3 costumes: everything is unlocked (%u bytes: the characters, their costume rows and the Theater)", changed);
+    }
+}
+
+// The grid's own call, wrapped: the unlock bytes are written before it is drawn, its arguments and return its own.
+extern "C" __declspec(naked) void doa3_grid_thunk()
+{
+    __asm {
+        pushad
+        call doa3_unlock_all
+        popad
+        jmp dword ptr [g_doa3_grid]
+    }
+}
+
 // ---- The row numbers -----------------------------------------------------------------------------------------------
 // The game draws a row's number with one digit sprite: "COS." and (row + 1) % 10. Past nine rows a page needs two, so
 // the code that draws that one digit is replaced: the number is the row's place in the whole list, one or two digits,
@@ -218,76 +275,17 @@ extern "C" void __cdecl doa3_unshift_rows()
 // The rows a select asks for, logged the first time it asks: what the select counts, and where the number came from.
 uint8_t g_doa3_asked[kSelects];
 
-// ---- Ein in the roster -----------------------------------------------------------------------------------------------
-// The roster the select draws (0x009B76B0) is built at 0x000CCA14: the game walks the characters' table at 0x0029CA60,
-// ten bytes a character, nine a column, and skips one whose first byte is 3 or 0xFF. Ein's is 3 (id 8), so he is left
-// out; every other character's is a portrait id. The roster holds 16 (edi at 0x000CCA14, cmp eax, 0x10 in each of the
-// nine columns), so Ein's place is made by widening both by one: the skip is taken out and 16 becomes 17.
-constexpr uint32_t kGrid = 0x000CE8E0;             // the character grid's draw: the roster, count / 2 rows of two
-constexpr uint32_t kGridCall = 0x000CE5D0;         // its only call
-constexpr uint32_t kRosterSkipSite = 0x000CCB19;   // the ninth column's cmp cl, 3; je: Ein's own
-const uint8_t kRosterSkipBytes[5] = {0x80, 0xF9, 0x03, 0x74, 0x16};
-constexpr uint32_t kRosterCountSite = 0x000CCA14;  // mov edi, 16: the characters the roster holds
-const uint8_t kRosterCountBytes[5] = {0xBF, 0x10, 0x00, 0x00, 0x00};
-constexpr uint32_t kRosterColumnsFrom = 0x000CCA30; // the nine columns' own cmp eax, 16
-constexpr uint32_t kRosterColumnsTo = 0x000CCB60;
-constexpr unsigned kRosterCharacters = 16;          // the places the grid lays out
-
-// Ein's own place in the roster (0x009B76B0): the eighth, where the game would put him, taken from the last place so the
-// count the grid lays itself out by does not change. Written before the grid is drawn, and again whenever the select
-// asks, for a roster built before the patch above was in place.
-uint32_t g_doa3_grid = kGrid;
-
-void doa3_put_ein()
-{
-    const uint32_t roster = 0x009B76B0, count_at = 0x0029CB14;
-    const unsigned count = u32(count_at);
-    if (count < 2 || count > 24) return;
-    for (unsigned i = 0; i < count; i++)
-        if (u8(roster + i) == 8) return; // he is there already
-    const unsigned last = u8(roster + count - 1), prefix = u8(0x002FF868 + last);
-    const char *name = (const char *)(uintptr_t)u32(kPrefixesTable + 4 * prefix);
-    logf("doa3 costumes: the roster's last place is character %u (its files %s): Ein takes it", last,
-         name != nullptr && name[0] != '\0' ? name : "unknown");
-    for (unsigned i = count - 1; i > 8; i--) put_u8(roster + i, u8(roster + i - 1));
-    put_u8(roster + 8, 8);
-    logf("doa3 costumes: Ein is put in the roster's eighth place; it still holds %u characters", count);
-}
-
-extern "C" __declspec(naked) void doa3_grid_thunk()
-{
-    __asm {
-        pushad
-        call doa3_put_ein
-        popad
-        jmp dword ptr [g_doa3_grid]
-    }
-}
-
-// The tables the select reads, once, so a character's place in the roster can be found: 25 bytes each, a select's own.
-void doa3_log_roster()
-{
-    static const uint32_t tables[] = {0x009B7688, 0x009B76A4, 0x009B76B0, 0x009B76C4};
-    for (uint32_t at : tables) {
-        char bytes[25 * 3 + 1] = "";
-        for (unsigned i = 0, n = 0; i < 25; i++)
-            n += (unsigned)snprintf(bytes + n, sizeof bytes - n, i == 0 ? "%02x" : " %02x", u8(at + i));
-        logf("doa3 costumes: the roster at 0x%08x: %s", at, bytes);
-    }
-    char counts[19 * 3 + 1] = "";
-    for (unsigned i = 0, n = 0; i < 19; i++)
-        n += (unsigned)snprintf(counts + n, sizeof counts - n, i == 0 ? "%02x" : " %02x", u8(0x0059FB16 + i));
-    logf("doa3 costumes: the rows the save has earned, a character: %s", counts);
-}
-
 extern "C" unsigned __cdecl doa3_menu_rows(unsigned select)
 {
-    doa3_put_ein();
+    doa3_unlock_all();
     const unsigned rows = rows_now(select);
     static bool roster_logged;
-    if (!roster_logged) {
+    if (!roster_logged) { // the roster once, so the characters the select offers can be read back
         roster_logged = true;
-        doa3_log_roster();
+        char roster[25 * 3 + 1] = "";
+        for (unsigned i = 0, n = 0; i < 25; i++)
+            n += (unsigned)snprintf(roster + n, sizeof roster - n, i == 0 ? "%02x" : " %02x", u8(0x009B76B0 + i));
+        logf("doa3 costumes: the roster at 0x009b76b0 (%u characters): %s", u32(0x0029CB14), roster);
     }
     if (g_sites != nullptr && select < kSelects && g_doa3_asked[select] == 0) {
         g_doa3_asked[select] = 1;
@@ -475,7 +473,6 @@ void doa3_scan_saves(uint32_t title)
 extern "C" void __cdecl doa3_scan_after()
 {
     if (g_sites != nullptr) doa3_scan_saves(g_sites->title_id);
-    doa3_put_ein();
 }
 
 // The game's scan, then ours: the counts it writes are the seven its table holds.
@@ -700,27 +697,16 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
              kScanCall, kModelLoadCall);
     }
 
-    // Ein: the roster's own skip of him taken out. Its places stay as they are - the grid lays out count / 2 rows of
-    // two, so a seventeenth character has nowhere to be drawn - and his place is taken from the roster's last one.
-    if (codepatch::is(kRosterSkipSite, kRosterSkipBytes, sizeof kRosterSkipBytes)) {
-        const uint8_t skip[5] = {0x90, 0x90, 0x90, 0x90, 0x90};
-        codepatch::put(kRosterSkipSite, skip, sizeof skip);
-        logf("doa3 costumes: the roster no longer skips Ein (0x%08x), and he takes the last of its %u places", kRosterSkipSite,
-             kRosterCharacters);
-    } else {
-        logf("doa3 costumes: the roster's build is not as expected at 0x%08x (found %02x %02x %02x %02x %02x): Ein stays "
-             "out",
-             kRosterSkipSite, ((const uint8_t *)(uintptr_t)kRosterSkipSite)[0], ((const uint8_t *)(uintptr_t)kRosterSkipSite)[1],
-             ((const uint8_t *)(uintptr_t)kRosterSkipSite)[2], ((const uint8_t *)(uintptr_t)kRosterSkipSite)[3],
-             ((const uint8_t *)(uintptr_t)kRosterSkipSite)[4]);
-    }
-
+    // Everything unlocked: the recomp's own switch, the same bytes, written before the select reads them.
+    std::wstring unlock;
+    g_doa3_keep_save = game_option("doa3_unlock_all", unlock) && unlock == L"0";
+    doa3_unlock_all();
     if (codepatch::is_call(kGridCall, kGrid)) {
         codepatch::branch(kGridCall, 0xE8, (const void *)&doa3_grid_thunk);
-        logf("doa3 costumes: Ein is put in the roster before the grid is drawn (0x%08x, 0x%08x)", kGridCall, kGrid);
+        logf("doa3 costumes: the unlock is written again before the grid is drawn (0x%08x)", kGridCall);
     } else {
-        logf("doa3 costumes: the grid's draw is not where it is expected (0x%08x): Ein is put in the roster when the "
-             "select asks for its rows instead",
+        logf("doa3 costumes: the grid's draw is not where it is expected (0x%08x): the unlock is written when the select "
+             "asks for its rows",
              kGridCall);
     }
 

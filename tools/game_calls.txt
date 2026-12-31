@@ -33,3 +33,6 @@ games/black/fe/calls.cpp | call dword ptr [g_fe_menu_input] | a hook goes on in 
 games/doa/doa3_costumes.cpp | call dword ptr [g_doa3_draw] | the select's own draw, wrapped for the pages, from the game's frame: game thread, IRQL 0, no lock of the port's
 games/doa/doa3_costumes.cpp | call dword ptr [g_doa3_sprite_draw] | a row's number drawn with the select's own sprite, from its draw: game thread, IRQL 0, no lock of the port's
 games/doa/doa3_costumes.cpp | call dword ptr [g_doa3_scan] | the game's own costume scan, followed by ours: the boot thread, IRQL 0, no lock of the port's
+games/doa/doa3_costumes.cpp | call dword ptr [g_doa3_pick_costume] | the select's own costume for a tier and column, asked by the CPU's costume pick: game thread, IRQL 0, no lock of the port's
+games/doa/doa3_costumes.cpp | call dword ptr [g_doa3_pick_rows] | the select's own row count for a slot, asked by the CPU's costume pick: game thread, IRQL 0, no lock of the port's
+games/doa/doa3_costumes.cpp | call dword ptr [g_doa3_cpu_original] | the CPU's own costume pick, before ours answers over it: game thread, IRQL 0, no lock of the port's

@@ -571,7 +571,10 @@ extern "C" __declspec(naked) void doa3_draw_thunk()
 // own picks (a costume about to unlock) stay as they are. A run's pick depends on the slot alone, so the callers asking
 // again during a run agree; the run starts over when its opponent list changes or its stage number goes back.
 constexpr uint32_t kCpuPick = 0x00076B30;     // cdecl(select slot, opponent index): the costume in AL
-const uint8_t kCpuPickBytes[7] = {0x8B, 0xCF, 0x8B, 0xD1, 0xC1, 0xE9, 0x02};
+// Its own first instructions, as the running game has them: sub esp, 8; push ebx; mov bl, [esp + d]. The byte after
+// them is the displacement, which is not checked: the eight bytes are whole instructions and are moved as they are.
+const uint8_t kCpuPickBytes[7] = {0x83, 0xEC, 0x08, 0x53, 0x8A, 0x5C, 0x24};
+constexpr uint32_t kCpuPickMove = 8;
 constexpr uint32_t kPickCostume = 0x000CD870; // AL slot, DL tier, column on the stack: the costume in AL
 constexpr uint32_t kPickRows = 0x000CD7C0;    // AL slot: the rows the select offers (this file's own hook)
 constexpr uint32_t kMode = 0x005A2858;
@@ -887,18 +890,19 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
     // The CPU's costume: the pick wrapped, a plain pick made random (--game-option doa3_random_cpu=0 keeps the game's own).
     std::wstring random_cpu;
     g_doa3_random_cpu = !(game_option("doa3_random_cpu", random_cpu) && random_cpu == L"0");
+    const uint8_t *pick = (const uint8_t *)(uintptr_t)kCpuPick;
     if (codepatch::is(kCpuPick, kCpuPickBytes, sizeof kCpuPickBytes)) {
-        g_doa3_cpu_original = codepatch::moved_entry(kCpuPick, sizeof kCpuPickBytes);
-        codepatch::branch(kCpuPick, 0xE9, (const void *)&doa3_cpu_pick_thunk, sizeof kCpuPickBytes);
+        g_doa3_cpu_original = codepatch::moved_entry(kCpuPick, kCpuPickMove);
+        codepatch::branch(kCpuPick, 0xE9, (const void *)&doa3_cpu_pick_thunk, kCpuPickMove);
         g_doa3_cpu_seed = GetTickCount() | 1u;
-        logf("doa3 costumes: the CPU's costume is random in Story, Time Attack and Survival (%s) (0x%08x)",
-             g_doa3_random_cpu ? "--game-option doa3_random_cpu=0 keeps the game's own" : "the game's own picks",
-             kCpuPick);
+        logf("doa3 costumes: the CPU's costume is random in Story, Time Attack and Survival (%s) (0x%08x: %02x %02x %02x "
+             "%02x %02x %02x %02x %02x)",
+             g_doa3_random_cpu ? "--game-option doa3_random_cpu=0 keeps the game's own" : "the game's own picks", kCpuPick,
+             pick[0], pick[1], pick[2], pick[3], pick[4], pick[5], pick[6], pick[7]);
     } else {
-        const uint8_t *found = (const uint8_t *)(uintptr_t)kCpuPick;
-        logf("doa3 costumes: the CPU's pick at 0x%08x is not as expected (found %02x %02x %02x %02x %02x %02x %02x): its "
-             "costume stays the game's own",
-             kCpuPick, found[0], found[1], found[2], found[3], found[4], found[5], found[6]);
+        logf("doa3 costumes: the CPU's pick at 0x%08x is not as expected (found %02x %02x %02x %02x %02x %02x %02x %02x): "
+             "its costume stays the game's own",
+             kCpuPick, pick[0], pick[1], pick[2], pick[3], pick[4], pick[5], pick[6], pick[7]);
     }
 
     codepatch::branch(sites.menu_total, 0xE9, (const void *)&doa3_menu_total);

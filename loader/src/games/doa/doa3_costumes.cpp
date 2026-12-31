@@ -563,6 +563,163 @@ extern "C" __declspec(naked) void doa3_draw_thunk()
     }
 }
 
+
+// ---- The CPU's costume ----------------------------------------------------------------------------------------------
+// Shizzo3's random CPU costumes (recomp-runtime/cpu_costume.c, commit 804cf4f7): the opponent's costume pick is wrapped,
+// and a plain pick - the slot's first costume, or its second tier when the player's fighter of that slot wears the first -
+// becomes a random costume from those the select offers. Story (mode 2), Time Attack (3) and Survival (5) only, so Story's
+// own picks (a costume about to unlock) stay as they are. A run's pick depends on the slot alone, so the callers asking
+// again during a run agree; the run starts over when its opponent list changes or its stage number goes back.
+constexpr uint32_t kCpuPick = 0x00076B30;     // cdecl(select slot, opponent index): the costume in AL
+const uint8_t kCpuPickBytes[7] = {0x8B, 0xCF, 0x8B, 0xD1, 0xC1, 0xE9, 0x02};
+constexpr uint32_t kPickCostume = 0x000CD870; // AL slot, DL tier, column on the stack: the costume in AL
+constexpr uint32_t kPickRows = 0x000CD7C0;    // AL slot: the rows the select offers (this file's own hook)
+constexpr uint32_t kMode = 0x005A2858;
+constexpr uint32_t kSide = 0x0059CF58;      // 0x68 a side: +1 slot, +2 costume
+constexpr uint32_t kTag = 0x00C59866;
+constexpr uint32_t kTagSlots = 0x0059CF44;  // 5 a side
+constexpr uint32_t kTagCostumes = 0x005A2620;
+constexpr uint32_t kStage = 0x00596ADC;
+constexpr uint32_t kOpponents = 0x0059D04C; // the run's slots, up to 19
+constexpr uint32_t kSlotCharacter = 0x002FF868;
+constexpr uint32_t kTierCount = 0x0029C70C;
+constexpr uint32_t kColumns = 0x0029C790;   // per slot: a pointer to each tier's column count
+constexpr unsigned kCostumesMost = 64;
+
+uint32_t g_doa3_cpu_original;
+uint32_t g_doa3_cpu_result;
+uint32_t g_doa3_pick_costume = kPickCostume;
+uint32_t g_doa3_pick_rows = kPickRows;
+bool g_doa3_random_cpu;
+uint32_t g_doa3_cpu_seed = 1, g_doa3_run_seed, g_doa3_run_list;
+uint8_t g_doa3_run_stage = 0xFF, g_doa3_run_mode;
+
+// The game's own costume for a slot's tier and column, and the rows a slot offers: its registers, its stack.
+extern "C" __declspec(naked) unsigned __cdecl doa3_pick_costume(unsigned slot, unsigned tier, unsigned column)
+{
+    __asm {
+        mov eax, dword ptr [esp + 4]
+        mov edx, dword ptr [esp + 8]
+        push dword ptr [esp + 12]
+        call dword ptr [g_doa3_pick_costume]
+        add esp, 4
+        ret
+    }
+}
+
+extern "C" __declspec(naked) unsigned __cdecl doa3_pick_rows(unsigned slot)
+{
+    __asm {
+        mov eax, dword ptr [esp + 4]
+        call dword ptr [g_doa3_pick_rows]
+        ret
+    }
+}
+
+uint32_t doa3_fnv(uint32_t hash, const uint8_t *bytes, unsigned size)
+{
+    for (unsigned i = 0; i < size; i++) hash = (hash ^ bytes[i]) * 16777619u;
+    return hash;
+}
+
+// The run's seed: a new one when the opponent list changes or the stage number goes back.
+uint32_t doa3_run_key(unsigned mode)
+{
+    const uint8_t stage = u8(kStage);
+    uint32_t list = 2166136261u;
+    for (unsigned i = 0; i < 19; i++) list = (list ^ u8(kOpponents + i)) * 16777619u;
+    if (mode != g_doa3_run_mode || list != g_doa3_run_list || stage < g_doa3_run_stage) {
+        g_doa3_cpu_seed ^= g_doa3_cpu_seed << 13;
+        g_doa3_cpu_seed ^= g_doa3_cpu_seed >> 17;
+        g_doa3_cpu_seed ^= g_doa3_cpu_seed << 5;
+        g_doa3_run_seed = g_doa3_cpu_seed;
+    }
+    g_doa3_run_mode = (uint8_t)mode;
+    g_doa3_run_list = list;
+    g_doa3_run_stage = stage;
+    return g_doa3_run_seed;
+}
+
+// What the pick returns: the game's own, unless it was one of the two plain ones, and then a random costume of the slot's.
+extern "C" unsigned __cdecl doa3_cpu_costume(unsigned slot, unsigned picked)
+{
+    if (!g_doa3_random_cpu || slot >= kSelects) return picked;
+    const unsigned mode = u8(kMode);
+    if (mode != 2 && mode != 3 && mode != 5) return picked;
+    if ((picked & 0xFF) != doa3_pick_costume(slot, 0, 0) && (picked & 0xFF) != doa3_pick_costume(slot, 1, 0))
+        return picked;
+
+    // Every costume the select offers: each earned tier's columns, then the extra costumes, one a row.
+    uint8_t costume[kCostumesMost], tier[kCostumesMost];
+    unsigned count = 0;
+    const unsigned character = u8(kSlotCharacter + slot);
+    const unsigned earned = u8(kRowsEarned + character), tiers = u8(kTierCount + slot);
+    const unsigned unlocked = earned < tiers ? earned : tiers, offered = doa3_pick_rows(slot);
+    const uint32_t columns = u32(kColumns + 4 * slot);
+    for (unsigned t = 0; t < offered && t < kMostRows; t++) {
+        const unsigned n = t < unlocked ? u8(columns + t) : 1;
+        for (unsigned c = 0; c < n && count < kCostumesMost; c++) {
+            costume[count] = (uint8_t)doa3_pick_costume(slot, t, c);
+            tier[count++] = (uint8_t)t;
+        }
+    }
+    if (count == 0) return picked;
+
+    // The player's fighters of this slot, whose tiers are left out.
+    uint8_t worn[2];
+    unsigned players = 0;
+    const unsigned side = u8(kSide) != 1 ? 1u : 0u;
+    if (u8(kTag) == 0) {
+        if (u8(kSide + side * 0x68 + 1) == slot) worn[players++] = u8(kSide + side * 0x68 + 2);
+    } else {
+        for (unsigned i = 0; i < 2; i++)
+            if (u8(kTagSlots + side * 5 + i) == slot) worn[players++] = u8(kTagCostumes + side * 5 + i);
+    }
+    bool skip[kCostumesMost] = {false};
+    unsigned left = count;
+    for (unsigned p = 0; p < players; p++)
+        for (unsigned i = 0; i < count; i++) {
+            if (costume[i] != worn[p]) continue;
+            for (unsigned k = 0; k < count; k++)
+                if (tier[k] == tier[i] && !skip[k]) {
+                    skip[k] = true;
+                    left--;
+                }
+        }
+    if (left == 0) return picked;
+
+    const uint32_t key = doa3_fnv(doa3_run_key(mode), (const uint8_t *)&slot, 1);
+    unsigned chosen = key % left;
+    for (unsigned i = 0; i < count; i++) {
+        if (skip[i]) continue;
+        if (chosen-- == 0) return (picked & ~0xFFu) | costume[i];
+    }
+    return picked;
+}
+
+// The pick itself: the game's own first, then ours over its answer.
+extern "C" __declspec(naked) void doa3_cpu_pick_thunk()
+{
+    __asm {
+        pushad
+        push dword ptr [esp + 0x28]
+        push dword ptr [esp + 0x28]
+        call dword ptr [g_doa3_cpu_original]
+        add esp, 8
+        mov dword ptr [g_doa3_cpu_result], eax
+        popad
+        pushad
+        push dword ptr [g_doa3_cpu_result]
+        push dword ptr [esp + 0x28]
+        call doa3_cpu_costume
+        add esp, 8
+        mov dword ptr [g_doa3_cpu_result], eax
+        popad
+        mov eax, dword ptr [g_doa3_cpu_result]
+        ret
+    }
+}
+
 void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint32_t text_size)
 {
     std::wstring given;
@@ -725,6 +882,23 @@ void install_doa3_costumes(const Doa3CostumeSites &sites, uint32_t text_va, uint
         logf("doa3 costumes: the grid's draw is not where it is expected (0x%08x): the unlock is written when the select "
              "asks for its rows",
              kGridCall);
+    }
+
+    // The CPU's costume: the pick wrapped, a plain pick made random (--game-option doa3_random_cpu=0 keeps the game's own).
+    std::wstring random_cpu;
+    g_doa3_random_cpu = !(game_option("doa3_random_cpu", random_cpu) && random_cpu == L"0");
+    if (codepatch::is(kCpuPick, kCpuPickBytes, sizeof kCpuPickBytes)) {
+        g_doa3_cpu_original = codepatch::moved_entry(kCpuPick, sizeof kCpuPickBytes);
+        codepatch::branch(kCpuPick, 0xE9, (const void *)&doa3_cpu_pick_thunk, sizeof kCpuPickBytes);
+        g_doa3_cpu_seed = GetTickCount() | 1u;
+        logf("doa3 costumes: the CPU's costume is random in Story, Time Attack and Survival (%s) (0x%08x)",
+             g_doa3_random_cpu ? "--game-option doa3_random_cpu=0 keeps the game's own" : "the game's own picks",
+             kCpuPick);
+    } else {
+        const uint8_t *found = (const uint8_t *)(uintptr_t)kCpuPick;
+        logf("doa3 costumes: the CPU's pick at 0x%08x is not as expected (found %02x %02x %02x %02x %02x %02x %02x): its "
+             "costume stays the game's own",
+             kCpuPick, found[0], found[1], found[2], found[3], found[4], found[5], found[6]);
     }
 
     codepatch::branch(sites.menu_total, 0xE9, (const void *)&doa3_menu_total);

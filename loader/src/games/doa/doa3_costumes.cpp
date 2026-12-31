@@ -58,7 +58,7 @@ constexpr unsigned kPrefixes = 19;  // the characters the costume scan looks for
 constexpr unsigned kPageRows = 9;   // the COS rows the panel holds
 constexpr unsigned kVariants = 8;   // the most variants a row of the game's may have (Japan 3.1's most is 4)
 constexpr unsigned kMostRows = 127; // the game's row count is a signed byte's
-constexpr unsigned kRowsOffered = 24; // rows a character's select offers at most (5 of the disc's and 19 save costumes)
+constexpr unsigned kRowsOffered = 64; // rows a character's select offers at most: the disc's and up to 64 save costumes
 
 constexpr unsigned kSides = 4; // the select's player records, one a column
 
@@ -129,7 +129,7 @@ constexpr uint32_t kScanCall = 0x000874DE;      // its only call
 constexpr uint32_t kModelLoad = 0x00086060;     // the model loader: id in AL, select in CL, player on the stack
 constexpr uint32_t kModelLoadCall = 0x0008558C; // its only call
 constexpr unsigned kLoanBase = 0xF8;            // name slots lent to the players: two each
-constexpr unsigned kMostSave = 24;              // the most save costumes a character keeps (ids 0x40 to 0x57)
+constexpr unsigned kMostSave = 64;              // the most save costumes a character keeps (ids 0x40 to 0x7f)
 
 struct Doa3SaveCostume {
     char cat[16];
